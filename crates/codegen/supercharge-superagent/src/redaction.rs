@@ -11,6 +11,7 @@ const SECRET_ENV_NAMES: &[&str] = &[
     "OPENROUTER_API_KEY",
     "ANTHROPIC_API_KEY",
     "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
     "GOOGLE_API_KEY",
     "GROQ_API_KEY",
     "ZAI_API_KEY",

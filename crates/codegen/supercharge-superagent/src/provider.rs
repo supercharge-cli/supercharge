@@ -220,6 +220,106 @@ pub async fn health_check(profile: &ProviderProfile) -> ProviderHealth {
     }
 }
 
+/// Fetch the active provider's model catalog without returning its credential.
+pub async fn list_models(profile: &ProviderProfile) -> Result<Vec<String>, String> {
+    let key = std::env::var(&profile.api_key_env).ok();
+    list_models_with_key(profile, key.as_deref()).await
+}
+
+async fn list_models_with_key(
+    profile: &ProviderProfile,
+    key: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let endpoint = match profile.id.as_str() {
+        "opencode-go" => "https://opencode.ai/inference/go/v1/models".to_owned(),
+        "opencode-zen" => "https://opencode.ai/inference/v1/models".to_owned(),
+        _ => format!("{}/models", profile.base_url.trim_end_matches('/')),
+    };
+    let client = crate::http_client(|builder| {
+        builder
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+    })
+    .map_err(|_| "Could not initialize the model list.".to_owned())?;
+    let mut request = client.get(&endpoint);
+    if let Some(key) = key.filter(|key| !key.trim().is_empty()) {
+        request = if matches!(profile.format, ProviderFormat::Anthropic) {
+            request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            request.bearer_auth(key)
+        };
+    }
+    if reqwest::Url::parse(&endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| host.eq_ignore_ascii_case("agentrouter.org"))
+    {
+        request = request
+            .header(
+                "user-agent",
+                "ZCode/3.16.2 ai-sdk/provider-utils/4.0.27 runtime/node.js/24",
+            )
+            .header("http-referer", "https://zcode.z.ai")
+            .header("x-client-language", "en-US")
+            .header("x-client-timezone", "Asia/Calcutta")
+            .header("x-release-channel", "production")
+            .header("x-title", "Z Code@electron")
+            .header("x-zcode-agent", "glm")
+            .header("x-zcode-app-version", "3.16.2")
+            .header("x-zcode-query-source", "main_turn")
+            .header("x-zcode-session-type", "main")
+            .header(
+                "x-session-id",
+                format!("session_{}", uuid::Uuid::new_v4().simple()),
+            );
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "Could not reach the model provider.".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "The model provider returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > 2_000_000)
+    {
+        return Err("The model list is too large.".to_owned());
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|_| "Could not read the model list.".to_owned())?;
+    if body.len() > 2_000_000 {
+        return Err("The model list is too large.".to_owned());
+    }
+    let data: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| "The model provider returned an invalid list.".to_owned())?;
+    let rows = data
+        .get("data")
+        .or_else(|| data.get("models"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "The model provider returned an invalid list.".to_owned())?;
+    let mut models = Vec::new();
+    for row in rows {
+        let id = row
+            .as_str()
+            .or_else(|| row.get("id").and_then(|id| id.as_str()))
+            .or_else(|| row.get("name").and_then(|name| name.as_str()));
+        if let Some(id) = id.filter(|id| !id.trim().is_empty())
+            && !models.iter().any(|existing| existing == id)
+        {
+            models.push(id.to_owned());
+        }
+    }
+    Ok(models)
+}
+
 pub fn builtin_profiles() -> Vec<ProviderProfile> {
     BUILTINS.iter().map(profile_for_builtin).collect()
 }
@@ -330,6 +430,15 @@ pub fn write_runtime_config(
     path: impl AsRef<Path>,
     profile: &ProviderProfile,
 ) -> Result<(), ProviderError> {
+    write_runtime_config_with_models(path, profile, &[])
+}
+
+/// Register the provider's catalog as selectable models for the CLI session.
+pub fn write_runtime_config_with_models(
+    path: impl AsRef<Path>,
+    profile: &ProviderProfile,
+    models: &[String],
+) -> Result<(), ProviderError> {
     let mut model = toml::map::Map::new();
     model.insert(
         "model".to_owned(),
@@ -367,7 +476,20 @@ pub fn write_runtime_config(
     );
     model.insert("context_window".to_owned(), toml::Value::Integer(128_000));
     let mut model_section = toml::map::Map::new();
-    model_section.insert(profile.id.clone(), toml::Value::Table(model));
+    model_section.insert(profile.id.clone(), toml::Value::Table(model.clone()));
+    for id in models {
+        if id.is_empty()
+            || id.len() > 200
+            || id.chars().any(char::is_whitespace)
+            || id == &profile.id
+        {
+            continue;
+        }
+        let mut selectable = model.clone();
+        selectable.insert("model".to_owned(), toml::Value::String(id.clone()));
+        selectable.insert("name".to_owned(), toml::Value::String(id.clone()));
+        model_section.insert(id.clone(), toml::Value::Table(selectable));
+    }
     let mut document = toml::map::Map::new();
     document.insert("model".to_owned(), toml::Value::Table(model_section));
     if agent_type == "supercharge-e2b" {
@@ -437,6 +559,68 @@ mod tests {
         ProviderConfigRequest, ProviderFormat, builtin_profiles, validate_request,
         write_runtime_config,
     };
+
+    #[tokio::test]
+    async fn lists_models_with_provider_credential_and_deduplicates_ids() {
+        let server = httpmock::MockServer::start_async().await;
+        let mock = server
+            .mock_async(|when, then| {
+                when.method(httpmock::Method::GET)
+                    .path("/v1/models")
+                    .header("authorization", "Bearer fixture-secret");
+                then.status(200).json_body_obj(&serde_json::json!({
+                    "data": [{"id":"glm-5-2"}, {"id":"glm-5-2"}, {"id":"mistral-large-latest"}]
+                }));
+            })
+            .await;
+        let profile = super::ProviderProfile {
+            id: "mistral".into(),
+            name: "Mistral".into(),
+            base_url: format!("{}/v1", server.base_url()),
+            model: "glm-5-2".into(),
+            format: ProviderFormat::Openai,
+            api_key_env: "MISTRAL_API_KEY".into(),
+            configured: true,
+        };
+        let models = super::list_models_with_key(&profile, Some("fixture-secret"))
+            .await
+            .unwrap();
+        assert_eq!(models, ["glm-5-2", "mistral-large-latest"]);
+        mock.assert_async().await;
+    }
+
+    #[test]
+    fn registers_provider_models_with_the_selected_endpoint() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let profile = super::ProviderProfile {
+            id: "mistral".into(),
+            name: "Mistral".into(),
+            base_url: "https://api.mistral.ai/v1".into(),
+            model: "glm-5-2".into(),
+            format: ProviderFormat::Openai,
+            api_key_env: "MISTRAL_API_KEY".into(),
+            configured: true,
+        };
+        super::write_runtime_config_with_models(
+            &path,
+            &profile,
+            &["glm-5-2".into(), "mistral-small-latest".into()],
+        )
+        .unwrap();
+        let config: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let selected = &config["model"]["mistral-small-latest"];
+        assert_eq!(selected["model"].as_str(), Some("mistral-small-latest"));
+        assert_eq!(
+            selected["base_url"].as_str(),
+            Some("https://api.mistral.ai/v1")
+        );
+        assert_eq!(selected["env_key"].as_str(), Some("MISTRAL_API_KEY"));
+        assert_eq!(
+            config["model"]["mistral"]["model"].as_str(),
+            Some("glm-5-2")
+        );
+    }
 
     #[test]
     fn exposes_multiple_openai_compatible_builtins() {

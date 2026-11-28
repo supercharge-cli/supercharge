@@ -68,6 +68,7 @@ pub struct CliLaunch {
     pub home: PathBuf,
     pub cwd: PathBuf,
     pub model: String,
+    pub resume_model: Option<String>,
     pub session_id: String,
     pub resume: bool,
     pub rules: String,
@@ -344,6 +345,23 @@ impl PersistentCli {
         }
         self.request(method, params, Some(Duration::from_secs(45)))
             .await?;
+        // Loading restores the conversation's former model. Reapply the workspace
+        // provider after the load so an old session cannot route to a previous provider.
+        if config.resume
+            && let Some(model) = &config.resume_model
+        {
+            self.set_model(model).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_model(&self, model: &str) -> Result<(), String> {
+        self.request(
+            "session/set_model",
+            json!({"sessionId": self.session_id, "modelId": model}),
+            Some(Duration::from_secs(45)),
+        )
+        .await?;
         Ok(())
     }
 
@@ -604,6 +622,7 @@ for line in sys.stdin:
                 home: directory.to_owned(),
                 cwd: directory.to_owned(),
                 model: "test".to_owned(),
+                resume_model: Some("test".to_owned()),
                 session_id: "test".to_owned(),
                 resume: false,
                 rules: String::new(),
@@ -660,6 +679,80 @@ for line in sys.stdin:
         assert!(runtime.is_alive());
         runtime.prompt("next", "second").await.unwrap();
         runtime.close().await;
+    }
+
+    #[tokio::test]
+    async fn resumed_conversation_reapplies_workspace_model_after_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let session_dir = dir
+            .path()
+            .join("sessions")
+            .join(urlencoding::encode(&cwd.to_string_lossy()).into_owned())
+            .join("saved");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join("summary.json"), "{}").unwrap();
+        std::fs::write(
+            session_dir.join("system_prompt.txt"),
+            "Original instructions",
+        )
+        .unwrap();
+        let (writer, mut requests) = mpsc::unbounded_channel();
+        let (shutdown, _shutdown_rx) = mpsc::unbounded_channel();
+        let state = Arc::new(RuntimeState {
+            pending: Mutex::new(HashMap::new()),
+            alive: AtomicBool::new(true),
+            prompting: AtomicBool::new(false),
+            settled: Notify::new(),
+            sequence: AtomicU64::new(1),
+            on_event: Arc::new(|_| {}),
+        });
+        let runtime = Arc::new(PersistentCli {
+            state: state.clone(),
+            writer,
+            shutdown,
+            session_id: "saved".into(),
+            pid: 0,
+            home: dir.path().to_owned(),
+            mcp_servers: Mutex::new(Vec::new()),
+        });
+        let config = CliLaunch {
+            binary: PathBuf::new(),
+            home: dir.path().to_owned(),
+            cwd,
+            model: "mistral".into(),
+            resume_model: Some("glm-5-2".into()),
+            session_id: "saved".into(),
+            resume: true,
+            rules: String::new(),
+            bot_environment: None,
+            mcp_servers: Vec::new(),
+            workload_uid: None,
+            workload_gid: None,
+        };
+        let task = tokio::spawn(async move { runtime.initialize(&config).await });
+        for method in ["initialize", "session/load", "session/set_model"] {
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request["method"], method);
+            if method == "session/set_model" {
+                assert_eq!(
+                    request["params"],
+                    json!({"sessionId": "saved", "modelId": "glm-5-2"})
+                );
+            }
+            let id = request["id"].as_u64().unwrap();
+            state
+                .pending
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .unwrap()
+                .response
+                .send(Ok(json!({})))
+                .unwrap();
+        }
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

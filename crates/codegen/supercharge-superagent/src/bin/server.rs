@@ -52,7 +52,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use supercharge_superagent::{
     ApprovalPolicy, ScheduledJob, SuperagentConfig,
-    acp_runtime::{BotToolEnvironment, CliLaunch, PersistentCli, session_has_history},
+    acp_runtime::{
+        BotToolEnvironment, CliLaunch, PersistentCli, session_directory, session_has_history,
+    },
     browser::{self, StreamStatus},
     controls::{
         handle_text as handle_control_text, init_global as init_controls,
@@ -77,7 +79,7 @@ use supercharge_superagent::{
     memory::{MemoryEntry, MemoryStore},
     provider::{
         ProviderConfigRequest, ProviderProfile, builtin_profiles, configured_profile, health_check,
-        validate_request, write_runtime_config,
+        validate_request, write_runtime_config, write_runtime_config_with_models,
     },
     redaction::redact_secrets,
     schedule_store::ScheduleStore,
@@ -984,6 +986,7 @@ async fn main() -> anyhow::Result<()> {
             get(list_providers).post(configure_provider),
         )
         .route("/v1/providers/health", get(provider_health))
+        .route("/v1/models", get(list_provider_models))
         .route("/v1/memory", get(search_memory).post(remember_memory))
         .route("/v1/memory/stats", get(memory_stats))
         .route("/v1/memory/export", get(export_memory))
@@ -2719,6 +2722,14 @@ fn internal_error(error: impl std::fmt::Display) -> (StatusCode, Json<ErrorRespo
             error: error.to_string(),
         }),
     )
+}
+
+async fn list_provider_models() -> Result<Json<Value>, (StatusCode, Json<ErrorResponse>)> {
+    let profile = configured_profile();
+    let models = supercharge_superagent::provider::list_models(&profile)
+        .await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(ErrorResponse { error })))?;
+    Ok(Json(json!({"provider": profile.id, "models": models})))
 }
 
 async fn provider_health() -> Json<Value> {
@@ -4576,8 +4587,30 @@ async fn persistent_app_runtime(
     }
     runtimes.remove(session_id);
     drop(runtimes);
-    write_runtime_config(home.join("config.toml"), &profile).map_err(|e| e.to_string())?;
+    let catalog = supercharge_superagent::provider::list_models(&profile)
+        .await
+        .unwrap_or_default();
+    write_runtime_config_with_models(home.join("config.toml"), &profile, &catalog)
+        .map_err(|e| e.to_string())?;
     let resume = session_has_history(&home, &cli_session_id, &cwd);
+    let previous_model = session_directory(&home, &cli_session_id, &cwd)
+        .and_then(|dir| std::fs::read(dir.join("summary.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|summary| {
+            summary
+                .get("current_model_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let resume_model = if resume
+        && !previous_model
+            .as_ref()
+            .is_some_and(|model| model == &profile.model || catalog.contains(model))
+    {
+        Some(profile.model.clone())
+    } else {
+        None
+    };
     let stream = Arc::new(StdMutex::new(CliStreamState::default()));
     let generation = uuid::Uuid::new_v4().to_string();
     state
@@ -4616,6 +4649,7 @@ async fn persistent_app_runtime(
             home,
             cwd,
             model: profile.id,
+            resume_model,
             session_id: cli_session_id,
             resume,
             rules,
@@ -4678,6 +4712,16 @@ async fn run_persistent_app_prompt(
         .get(session_id)
         .and_then(|session| session.cwd.clone())
         .unwrap_or_else(|| app_workspace_root().to_string_lossy().into_owned());
+    if let Some(supercharge_superagent::commands::AgentCommand::Model(Some(model))) =
+        supercharge_superagent::commands::parse_command(prompt)
+    {
+        if model.len() > 200 || model.chars().any(char::is_whitespace) {
+            return Err("Invalid model ID.".to_owned());
+        }
+        let runtime = persistent_app_runtime(state, chat_id, session_id).await?;
+        runtime.cli.set_model(&model).await?;
+        return Ok(Some(format!("Model changed to {model}.")));
+    }
     if let Some(reply) = supercharge_superagent::controls::handle_text_in(
         &key,
         prompt,
@@ -5173,9 +5217,14 @@ async fn get_app_conversation(
             json!({"role":"error","content":result.error,"id":format!("{}:error",result.work.id)}),
         );
     }
-    Ok(Json(
-        json!({"sessionId":session.id,"botId":session.bot_id,"messages":messages}),
-    ))
+    let model = session.runtime_home.as_ref().zip(session.cwd.as_ref()).and_then(|(home, cwd)| {
+        let cli_session_id = agent_session_id(&format!("app:{}", session.id));
+        session_directory(FsPath::new(home), &cli_session_id, FsPath::new(cwd))
+            .and_then(|dir| std::fs::read(dir.join("summary.json")).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|summary| summary.get("current_model_id").and_then(Value::as_str).map(str::to_owned))
+    });
+    Ok(Json(json!({"sessionId":session.id,"botId":session.bot_id,"messages":messages,"model":model})))
 }
 
 async fn create_app_conversation(
