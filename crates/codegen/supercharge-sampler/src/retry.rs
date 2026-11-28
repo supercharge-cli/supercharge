@@ -1003,6 +1003,33 @@ mod tests {
         ));
     }
 
+    /// A model that accepts no image input at all answers with a codeless 400 keyed only on wording.
+    /// Stripping every image lets the turn answer from text instead of dying.
+    #[test]
+    fn classify_image_input_not_enabled_400_strips_images() {
+        let err = api_err(
+            StatusCode::BAD_REQUEST,
+            "Bad request (400): Image input is not enabled for this model",
+        );
+        assert!(matches!(
+            classify_error(&err, 0, 5, RATE_LIMIT_RETRY_THRESHOLD),
+            RetryDecision::RetryWithImageStrip
+        ));
+    }
+
+    /// A per-request image-count cap is also codeless: the count wording is the only signal.
+    #[test]
+    fn classify_too_many_images_400_strips_images() {
+        let err = api_err(
+            StatusCode::BAD_REQUEST,
+            "Bad request (400): Total number of images exceeds the maximum allowed of 8.",
+        );
+        assert!(matches!(
+            classify_error(&err, 0, 5, RATE_LIMIT_RETRY_THRESHOLD),
+            RetryDecision::RetryWithImageStrip
+        ));
+    }
+
     #[test]
     fn classify_image_processing_error_500_wrapped_strips_images() {
         let err = api_err(

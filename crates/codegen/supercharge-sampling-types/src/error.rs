@@ -198,6 +198,28 @@ pub const INVALID_IMAGE_ERROR_CODE: &str = "invalid_image";
 /// appears only when the request carried an image, so stripping is safe recovery.
 const IMAGE_CONTENT_PATH_MARKER: &str = ".image.source.";
 
+/// Codeless 400 wording for a model that accepts no image input at all ("Image input is not enabled for this model").
+/// Stripping every image and retrying once turns the turn into a text-only answer instead of a fatal error.
+const IMAGE_INPUT_DISABLED_MARKERS: &[&str] = &["image input is not enabled"];
+
+/// Codeless 400 wording for a per-request image-count cap ("Total number of images exceeds the maximum allowed of N").
+/// Stripping images removes the images, not just their count, so the retry succeeds where a plain resend could not.
+const IMAGE_COUNT_LIMIT_MARKERS: &[&str] = &[
+    "number of images exceeds",
+    "number of images exceed",
+    "too many images",
+    "maximum number of images",
+];
+
+/// True when `message` names an image-specific rejection that stripping inline images can remedy.
+fn is_image_rejection_text(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    IMAGE_INPUT_DISABLED_MARKERS
+        .iter()
+        .chain(IMAGE_COUNT_LIMIT_MARKERS)
+        .any(|marker| lowered.contains(marker))
+}
+
 /// Size-error decision map for callers choosing a remedy: 413 status or byte-size code: strip inline images and retry
 /// once. Detected by [`SamplingError::is_payload_too_large`] and [`SamplingError::is_byte_size_overflow_coded`];
 /// Token-tier code or token/size text: fail fast via [`SamplingError::is_retry_vetoed`].
@@ -459,7 +481,9 @@ impl SamplingError {
 
     /// The server rejected the request because an image could not be processed. [`INVALID_IMAGE_ERROR_CODE`] is the signal.
     /// Some provider passthroughs stamp neither, keying image rejections on the [`IMAGE_CONTENT_PATH_MARKER`] content path
-    /// instead. Recovery destroys request images, so unexpected statuses (422, 415,...) fail closed.
+    /// instead. A model that takes no image input, or a per-request image-count cap, arrives as a codeless 400 whose only
+    /// signal is its wording ([`IMAGE_INPUT_DISABLED_MARKERS`], [`IMAGE_COUNT_LIMIT_MARKERS`]).
+    /// Recovery destroys request images, so unexpected statuses (422, 415,...) fail closed.
     pub fn is_image_processing_error(&self) -> bool {
         match self {
             SamplingError::Api {
@@ -471,8 +495,18 @@ impl SamplingError {
                 *error_code == Some(ApiErrorCode::InvalidImage)
                     || message.contains("Could not process image")
                     || message.contains(IMAGE_CONTENT_PATH_MARKER)
+                    || is_image_rejection_text(message)
             }
-            SamplingError::StreamError { code, .. } => *code == Some(ApiErrorCode::InvalidImage),
+            SamplingError::Api {
+                status, message, ..
+            } if status.is_client_error() && status.as_u16() != 404 && status.as_u16() != 401 => {
+                // Providers differ on the status for this rejection (400, 413, 422); the wording is the
+                // only stable signal. 401/404 keep failing closed: they mean the endpoint or key is wrong.
+                is_image_rejection_text(message)
+            }
+            SamplingError::StreamError { code, message, .. } => {
+                *code == Some(ApiErrorCode::InvalidImage) || is_image_rejection_text(message)
+            }
             // Explicit like `is_retryable`: a new variant must state its image classification instead of silently defaulting to false
             SamplingError::Api { .. }
             | SamplingError::Auth { .. }
@@ -1692,6 +1726,49 @@ mod tests {
             !err.is_image_processing_error(),
             "only 400 and 500 should match"
         );
+    }
+
+    /// The wording markers are image-specific, but a wrong-endpoint 404 or 401 must still fail closed:
+    /// only a 4xx that actually names an image rejection is treated as recoverable by stripping.
+    #[test]
+    fn image_wording_on_unrelated_client_error_not_detected() {
+        for (status, message) in [
+            (
+                StatusCode::NOT_FOUND,
+                "Image input is not enabled for this model",
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                "Image input is not enabled for this model",
+            ),
+        ] {
+            let err = SamplingError::Api {
+                status,
+                message: message.into(),
+                model_metadata: None,
+                retry_after_secs: None,
+                should_retry: None,
+                error_code: None,
+            };
+            assert!(
+                !err.is_image_processing_error(),
+                "{status} must not strip images: this is not a per-request image rejection"
+            );
+        }
+    }
+
+    /// A plain 400 that mentions images in unrelated prose must not strip: the markers stay narrow.
+    #[test]
+    fn generic_400_mentioning_images_not_detected() {
+        let err = SamplingError::Api {
+            status: StatusCode::BAD_REQUEST,
+            message: "Bad request (400): unsupported stop sequence".into(),
+            model_metadata: None,
+            retry_after_secs: None,
+            should_retry: None,
+            error_code: None,
+        };
+        assert!(!err.is_image_processing_error());
     }
 
     #[test]
