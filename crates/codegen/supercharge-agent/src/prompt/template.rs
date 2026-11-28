@@ -188,6 +188,29 @@ mod tests {
         assert_eq!(result, "Use read_file to read files.");
     }
 
+    /// The search-guidance block names the resolved tool and disappears when it is unavailable.
+    #[test]
+    fn web_search_guidance_tracks_tool_availability() {
+        let with_tool = render_base(&default_renderer(), &default_placeholders());
+        assert!(
+            with_tool.contains("Call `web_search` before answering"),
+            "{with_tool}"
+        );
+
+        let tools: HashMap<ToolKind, String> = [(ToolKind::Read, "read_file")]
+            .into_iter()
+            .map(|(k, v)| (k, v.to_string()))
+            .collect();
+        let without_tool = render_base(
+            &TemplateRenderer::new(tools, HashMap::new()),
+            &default_placeholders(),
+        );
+        assert!(
+            !without_tool.contains("Call `web_search` before answering"),
+            "{without_tool}"
+        );
+    }
+
     #[test]
     fn test_variable_substitution_agent_fields() {
         let r = default_renderer();

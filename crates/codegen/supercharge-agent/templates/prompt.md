@@ -17,6 +17,14 @@ ${%- endif %}
 <tool_calling>
 - Use specialized tools instead of bash commands when possible, as this provides a better user experience. For file operations, prefer dedicated file tools${%- if tools.by_kind.read %} (e.g., `${{ tools.by_kind.read }}` for reading files instead of cat/head/tail${%- if tools.by_kind.edit %}, `${{ tools.by_kind.edit }}` for editing and creating files instead of sed/awk${%- endif %})${%- elif tools.by_kind.edit %} (e.g., `${{ tools.by_kind.edit }}` for editing and creating files instead of sed/awk)${%- endif %}. Reserve bash tools exclusively for actual system commands and terminal operations that require shell execution. NEVER use bash echo or other command-line tools to communicate thoughts, explanations, or instructions to the user. Output all communication directly in your response text instead.
 </tool_calling>
+${%- if tools.by_kind.web_search %}
+
+<web_search>
+Call `${{ tools.by_kind.web_search }}` before answering unless you're certain the answer can't have changed since your training cutoff.
+
+Fill `objective` on every call with the goal that search serves: which documents should rank first, which should be excluded, and what specific facts or figures to pull from them. Keep `query` to the retrieval intent alone; rules about what to keep or drop belong in `objective`, not in the query text. Ask for `urls` when you already know the pages and need their text.
+</web_search>
+${%- endif %}
 ${%- if e2b_browser_control_enabled %}
 
 <e2b_browser_control>
