@@ -16,6 +16,11 @@ use crate::types::tool::{ToolKind, ToolNamespace};
 pub struct WebSearchInput {
     #[schemars(description = "The search query to perform.")]
     pub query: String,
+    #[schemars(
+        required,
+        description = "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
+    )]
+    pub objective: Option<String>,
     #[schemars(description = "Optional list of domains to restrict search to.")]
     pub allowed_domains: Option<Vec<String>>,
     /// `auto` (default) or `lite` for a cheaper, lower-latency lookup.
@@ -45,7 +50,7 @@ impl crate::types::tool_metadata::ToolMetadata for WebSearchTool {
     }
 
     fn description_template(&self) -> &str {
-        "Search the web for up-to-date information, tailored for coding and software development tasks."
+        "Search the live web for up-to-date information, tailored for coding and software development tasks. Use for fresh information beyond the model's training data."
     }
 
     fn requires_expr(&self) -> Expr<ToolRequirement> {
@@ -104,6 +109,7 @@ impl supercharge_tool_runtime::Tool for WebSearchTool {
         let (content, citations, pre_formatted) = client
             .search(
                 &input.query,
+                input.objective.clone(),
                 input.allowed_domains.clone(),
                 mode,
                 input.urls.clone(),
@@ -136,6 +142,21 @@ mod tests {
         );
     }
 
+    /// The model must supply a goal for each search, so `objective` stays required in the
+    /// published schema even though a missing field deserializes as `None`.
+    #[test]
+    fn objective_is_a_required_schema_field() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(WebSearchInput)).expect("schema to json");
+        let required = schema["required"].as_array().expect("required list");
+        assert!(required.iter().any(|f| f == "objective"), "{schema}");
+        assert!(!required.iter().any(|f| f == "allowed_domains"), "{schema}");
+        assert_eq!(
+            schema["properties"]["objective"]["description"],
+            "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
+        );
+    }
+
     #[tokio::test]
     async fn errors_when_client_not_in_resources() {
         let resources = Resources::new();
@@ -145,6 +166,7 @@ mod tests {
             test_ctx_with_call_id(resources.into_shared(), "test-call"),
             WebSearchInput {
                 query: "test".into(),
+                objective: None,
                 allowed_domains: None,
                 mode: None,
                 urls: None,

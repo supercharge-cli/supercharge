@@ -246,6 +246,7 @@ impl WebSearchRouter {
     pub async fn search(
         &self,
         query: &str,
+        objective: Option<String>,
         model_allowed: Option<Vec<String>>,
         mode: SearchMode,
         urls: Option<Vec<String>>,
@@ -256,7 +257,13 @@ impl WebSearchRouter {
         }
         if self.exa_key.is_some() {
             match self
-                .exa_search(query, mode, allowed.clone(), excluded.clone())
+                .exa_search(
+                    query,
+                    objective.clone(),
+                    mode,
+                    allowed.clone(),
+                    excluded.clone(),
+                )
                 .await
             {
                 Ok(formatted) => return Ok(formatted),
@@ -321,6 +328,7 @@ impl WebSearchRouter {
     async fn exa_search(
         &self,
         query: &str,
+        objective: Option<String>,
         mode: SearchMode,
         allowed: Option<Vec<String>>,
         excluded: Option<Vec<String>>,
@@ -329,12 +337,13 @@ impl WebSearchRouter {
         let mut body = json!({
             "query": query,
             "type": mode.exa_type(),
-            "numResults": MAX_RESULTS,
-            "contents": {
-                "text": { "maxCharacters": SNIPPET_CHARS },
-                "highlights": { "maxCharacters": 1000 },
-            },
+            "contents": { "highlights": true },
         });
+        if let Some(objective) = objective.filter(|o| !o.trim().is_empty()) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("objective".to_string(), json!(objective));
+            }
+        }
         insert_domains(&mut body, "includeDomains", allowed.as_ref());
         insert_domains(&mut body, "excludeDomains", excluded.as_ref());
         let url = format!("{}/search", self.exa_origin.trim_end_matches('/'));
@@ -639,7 +648,7 @@ mod tests {
             "http://127.0.0.1:9",
         );
         let (content, citations, pre) = router
-            .search("rust", None, SearchMode::Auto, None)
+            .search("rust", None, None, SearchMode::Auto, None)
             .await
             .unwrap();
         assert!(content.contains("Rust Release"));
@@ -652,8 +661,10 @@ mod tests {
         let req = exa.received_requests().await.unwrap();
         let body: Value = req[0].body_json().unwrap();
         assert_eq!(body["type"], "auto");
-        assert_eq!(body["numResults"], 10);
-        assert!(body["contents"]["text"].is_object());
+        assert_eq!(body["contents"]["highlights"], json!(true));
+        assert!(body["contents"].get("text").is_none());
+        assert!(body.get("numResults").is_none());
+        assert!(body.get("objective").is_none());
         assert!(body.get("summary").is_none());
         let auth = req[0]
             .headers
@@ -663,6 +674,40 @@ mod tests {
             .unwrap();
         assert!(auth.starts_with("Bearer "));
         assert!(req[0].headers.get("x-api-key").is_some());
+    }
+
+    #[tokio::test]
+    async fn objective_is_forwarded_and_omitted_when_blank() {
+        let exa = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(exa_body()))
+            .mount(&exa)
+            .await;
+        let router = router_for(
+            &providers(Some(EXA_KEY), None),
+            &exa.uri(),
+            "http://127.0.0.1:9",
+        );
+        router
+            .search(
+                "q",
+                Some("prefer vendor docs; pull release dates".into()),
+                None,
+                SearchMode::Auto,
+                None,
+            )
+            .await
+            .unwrap();
+        router
+            .search("q", Some("   ".into()), None, SearchMode::Auto, None)
+            .await
+            .unwrap();
+        let req = exa.received_requests().await.unwrap();
+        let first: Value = req[0].body_json().unwrap();
+        let second: Value = req[1].body_json().unwrap();
+        assert_eq!(first["objective"], "prefer vendor docs; pull release dates");
+        assert!(second.get("objective").is_none());
     }
 
     #[tokio::test]
@@ -679,7 +724,7 @@ mod tests {
             "http://127.0.0.1:9",
         );
         router
-            .search("q", None, SearchMode::Lite, None)
+            .search("q", None, None, SearchMode::Lite, None)
             .await
             .unwrap();
         let req = exa.received_requests().await.unwrap();
@@ -699,7 +744,7 @@ mod tests {
             &linkup.uri(),
         );
         router
-            .search("q", None, SearchMode::Lite, None)
+            .search("q", None, None, SearchMode::Lite, None)
             .await
             .unwrap();
         let req = linkup.received_requests().await.unwrap();
@@ -729,7 +774,7 @@ mod tests {
             &linkup.uri(),
         );
         let (content, citations, _) = router
-            .search("q", None, SearchMode::Auto, None)
+            .search("q", None, None, SearchMode::Auto, None)
             .await
             .unwrap();
         assert!(content.contains("Linkup Hit"));
@@ -759,7 +804,7 @@ mod tests {
             &linkup.uri(),
         );
         let (content, _, _) = router
-            .search("q", None, SearchMode::Auto, None)
+            .search("q", None, None, SearchMode::Auto, None)
             .await
             .unwrap();
         assert!(content.contains("from linkup"));
@@ -797,7 +842,7 @@ mod tests {
             &linkup.uri(),
         );
         let (content, _, _) = router
-            .search("q", None, SearchMode::Auto, None)
+            .search("q", None, None, SearchMode::Auto, None)
             .await
             .unwrap();
         assert!(content.contains("from linkup"));
@@ -823,7 +868,7 @@ mod tests {
             "http://127.0.0.1:9",
         );
         let err = router
-            .search("q", None, SearchMode::Auto, None)
+            .search("q", None, None, SearchMode::Auto, None)
             .await
             .unwrap_err();
         let text = format!("{err} {err:?}");
@@ -852,7 +897,7 @@ mod tests {
             &linkup.uri(),
         );
         let (content, _, _) = router
-            .search("q", None, SearchMode::Auto, None)
+            .search("q", None, None, SearchMode::Auto, None)
             .await
             .unwrap();
         assert!(content.contains("from linkup"));
@@ -877,6 +922,7 @@ mod tests {
         router
             .search(
                 "q",
+                None,
                 Some(vec!["model.example".into()]),
                 SearchMode::Auto,
                 None,
@@ -911,6 +957,7 @@ mod tests {
         let (content, citations, _) = router
             .search(
                 "ignored",
+                None,
                 None,
                 SearchMode::Auto,
                 Some(vec!["https://example.com/page".into()]),

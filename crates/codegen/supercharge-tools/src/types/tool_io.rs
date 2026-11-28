@@ -215,6 +215,7 @@ mod tests {
         assert_eq!(kill.unwrap().task_id, "t1");
         let ws: Result<WebSearchInput, _> = ToolInput::WebSearch(WebSearchInput {
             query: "q".into(),
+            objective: None,
             allowed_domains: None,
             mode: None,
             urls: None,
