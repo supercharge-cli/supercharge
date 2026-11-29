@@ -407,6 +407,12 @@ mod install_system_prompt_tests {
         );
     }
 }
+
+/// Cap on tool images described per keep-raw rewrite. A long turn can read dozens of
+/// images; describing them all would turn one rewrite into a burst of vision calls, so
+/// the rest keep the plain removal note.
+const TOOL_IMAGE_DESCRIBE_LIMIT: usize = 8;
+
 impl SessionActor {
     /// Rewrite the user-message prefix at conversation index 1.
     /// Caller must guarantee zero turns.
@@ -980,14 +986,19 @@ impl SessionActor {
 
     /// Rewrite durable history so only the keep-raw policy's images remain.
     /// Logs token estimates before vs after when anything changed.
+    /// Tool images the policy would drop are first described and kept as text, so the
+    /// model retains what it saw instead of losing the image outright.
     pub(super) async fn apply_keep_raw_history(&self) {
         let mut conv = self.chat_state_handle.get_conversation().await;
         let before = supercharge_chat_state::estimate_conversation_tokens(&conv);
+        let described_tool_images = self
+            .describe_doomed_tool_images(&mut conv)
+            .await;
         let stats = supercharge_chat_state::apply_keep_raw_user_images(
             &mut conv,
             self.keep_raw_images,
         );
-        if stats.replaced == 0 {
+        if stats.replaced == 0 && described_tool_images == 0 {
             return;
         }
         let after = supercharge_chat_state::estimate_conversation_tokens(&conv);
@@ -998,10 +1009,82 @@ impl SessionActor {
                 "keep_raw": format!("{:?}", self.keep_raw_images).to_lowercase(),
                 "replaced": stats.replaced,
                 "remaining_raw": stats.remaining_raw,
+                "tool_images_described": described_tool_images,
                 "tokens_before": before,
                 "tokens_after": after,
             })),
         );
         self.chat_state_handle.replace_conversation(conv);
+    }
+
+    /// Describe every tool-result image the keep-raw policy is about to drop, and
+    /// replace it with its description. Returns how many were converted to text.
+    /// Bounded by [`TOOL_IMAGE_DESCRIBE_LIMIT`] so a turn that read many images cannot
+    /// turn one rewrite into an unbounded burst of vision calls; the rest keep the
+    /// plain "removed" note.
+    async fn describe_doomed_tool_images(&self, conv: &mut [ConversationItem]) -> usize {
+        let drops =
+            supercharge_chat_state::plan_tool_image_drops(conv, self.keep_raw_images);
+        if drops.is_empty() {
+            return 0;
+        }
+        let Some((client, model)) = self.image_describe_client().await else {
+            return 0;
+        };
+        let query = conv
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                supercharge_sampling_types::ConversationItem::User(u) => {
+                    let text = u
+                        .content
+                        .iter()
+                        .filter_map(|part| match part {
+                            supercharge_sampling_types::ContentPart::Text { text } => {
+                                Some(text.as_ref())
+                            }
+                            supercharge_sampling_types::ContentPart::Image { .. } => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some(
+                        supercharge_chat_state::compaction_utils::extract_user_query(&text),
+                    )
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut descriptions: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for drop in drops.iter().take(TOOL_IMAGE_DESCRIBE_LIMIT) {
+            if descriptions.contains_key(&drop.url) {
+                continue;
+            }
+            match crate::session::image_describe::describe_tool_image(
+                &self.image_describe_cache,
+                client.clone(),
+                &model,
+                &drop.url,
+                &query,
+            )
+            .await
+            {
+                Ok(text) => {
+                    descriptions.insert(drop.url.clone(), format!("[Image content] {text}"));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "tool image describe failed; falling back to the removal note"
+                    );
+                }
+            }
+        }
+        if descriptions.is_empty() {
+            return 0;
+        }
+        supercharge_chat_state::replace_tool_images_with_text(conv, &drops, |drop| {
+            descriptions.get(&drop.url).cloned()
+        })
     }
 }

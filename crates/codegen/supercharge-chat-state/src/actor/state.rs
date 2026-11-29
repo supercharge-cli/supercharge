@@ -81,7 +81,15 @@ pub fn estimate_item_tokens(item: &ConversationItem) -> u64 {
             (bytes as u64) / supercharge_token_estimation::BYTES_PER_TOKEN
         }
         ConversationItem::ToolResult(tr) => {
+            // Tool results carry images too; charging only their text under-counts every
+            // screenshot/PDF page and hides them from the compaction trigger.
+            let images = tr
+                .images
+                .iter()
+                .filter(|p| matches!(p, ContentPart::Image { .. }))
+                .count() as u64;
             supercharge_token_estimation::estimate_tokens(&tr.content)
+                + supercharge_token_estimation::estimate_image_tokens(images)
         }
         ConversationItem::BackendToolCall(b) => {
             supercharge_token_estimation::estimate_tokens(&b.text_summary())

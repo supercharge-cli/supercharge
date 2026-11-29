@@ -49,11 +49,12 @@ pub use actor::state::{
 pub use commands::{ModelMetadata, StrictAppendAck, StrictAppendError};
 pub use compaction_mode::CompactionMode;
 pub use events::ChatStateEvent;
-pub use keep_raw::{
-    IMAGE_DESCRIPTION_UNAVAILABLE, KeepRawImages, KeepRawRewriteStats, apply_keep_raw_user_images,
-    user_item_has_image_description,
-};
 pub use handle::{ChatStateHandle, ChatStateMailboxClosed};
+pub use keep_raw::{
+    IMAGE_DESCRIPTION_UNAVAILABLE, KeepRawImages, KeepRawRewriteStats, PendingToolImageDrop,
+    TOOL_IMAGE_UNAVAILABLE, apply_keep_raw_user_images, plan_tool_image_drops,
+    replace_tool_images_with_text, user_item_has_image_description,
+};
 pub use persistence::{
     ChatPersistence, MockChatPersistence, MockPersistenceReceiver, NullChatPersistence,
     PersistenceRecord, StripOutcome,

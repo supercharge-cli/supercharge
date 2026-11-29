@@ -213,10 +213,55 @@ pub(crate) fn content_fingerprint(bytes: &[u8]) -> String {
         .to_hex()
         .to_string()
 }
+/// Split a `data:<mime>;base64,<payload>` URL into its MIME type and decoded bytes.
+/// Returns `None` for any other URL form (http(s), file): those are not bytes this
+/// process can hand to a vision model.
+pub(crate) fn split_data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let rest = url.strip_prefix("data:")?;
+    let (header, payload) = rest.split_once(";base64,")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .ok()?;
+    Some((header.to_owned(), bytes))
+}
+
+/// Describe one image a tool produced, for the keep-raw text replacement.
+/// `query` is the current user turn's text, so the description stays useful to the
+/// task at hand; an empty query still yields a general description.
+pub(crate) async fn describe_tool_image(
+    cache: &ImageDescribeCache,
+    client: OaiCompatClient,
+    model: &str,
+    url: &str,
+    query: &str,
+) -> Result<String, DescribeError> {
+    let Some((mime_type, raw_bytes)) = split_data_url(url) else {
+        return Err(DescribeError::Sampling(
+            "tool image is not an inline data URL".to_owned(),
+        ));
+    };
+    cache
+        .get_or_describe(
+            client,
+            model,
+            &raw_bytes,
+            &mime_type,
+            None,
+            query,
+            ImageDescribeSource::ToolResult,
+            "",
+        )
+        .await
+}
+
 /// Distinguishes cache namespaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ImageDescribeSource {
     UserAttachment,
+    /// An image a tool produced (`read_file` on a PNG/PDF, a desktop observation).
+    /// Separate so a tool screenshot and a user's paste of the same bytes never share
+    /// a description: the prompt context differs.
+    ToolResult,
 }
 /// Session-scoped cache for auxiliary image outputs: keyed by source, stable path label, content hash, and prompt fingerprint.
 #[derive(Debug, Default)]
