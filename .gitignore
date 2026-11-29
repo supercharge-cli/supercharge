@@ -25,3 +25,10 @@ cloud-infra/
 # Ubuntu builder caches (rustup/cargo inside Docker)
 .cargo-docker/
 .rustup-docker/
+
+# Local agent hook state and scratch extraction
+.mimosa/
+.zcode/
+
+# Never commit credentials
+mistral_auth.md
