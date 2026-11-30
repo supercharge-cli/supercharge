@@ -61,14 +61,20 @@ impl ChatStateActor {
             evicted,
         } = budgeted.outcome;
         let mut items = budgeted.items;
-        if inline_images > 0 {
+        // Hard count ceiling, applied on every request. The byte budget above only fires
+        // near 50 MB; models commonly reject at 8 images, and a long tool-calling turn
+        // can pass that within a single turn, where no keep-raw rewrite runs.
+        let cap = self.max_inline_images;
+        let cap_evicted = crate::image_budget::cap_inline_images(&mut items, cap);
+        let inline_images = inline_images.saturating_sub(cap_evicted);
+        if inline_images > 0 || evicted > 0 || cap_evicted > 0 {
             self.send_event(ChatStateEvent::ImageBudget {
                 body_bytes,
                 trigger_bytes,
                 reclaim_target_bytes,
                 inline_images,
                 needs_image_compaction,
-                evicted,
+                evicted: evicted + cap_evicted,
                 body_bytes_after,
             });
         }

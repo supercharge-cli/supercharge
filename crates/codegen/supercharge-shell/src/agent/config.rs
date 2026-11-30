@@ -1219,6 +1219,22 @@ pub struct ImagesConfig {
     /// `none`: descriptions only, never `add_image`.
     #[serde(default)]
     pub keep_raw: supercharge_chat_state::KeepRawImages,
+    /// Hard ceiling on inline images per request (default 5). Older images are
+    /// replaced with text or a placeholder before the request is sent, so a long
+    /// tool-calling turn cannot exceed a model's image cap mid-turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_per_request: Option<usize>,
+}
+
+impl ImagesConfig {
+    /// The effective inline-image ceiling: configured, or
+    /// [`supercharge_chat_state::image_budget::DEFAULT_MAX_INLINE_IMAGES`].
+    /// Zero would strip every image on every request, so it is treated as unset.
+    pub fn max_inline_images(&self) -> usize {
+        self.max_per_request
+            .filter(|n| *n > 0)
+            .unwrap_or(supercharge_chat_state::image_budget::DEFAULT_MAX_INLINE_IMAGES)
+    }
 }
 
 /// `[image_provider]` — independent image-generation endpoint, key, and model.

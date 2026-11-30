@@ -2125,6 +2125,25 @@ pub(crate) fn execute(
                     }
                 });
         }
+        Effect::RunCodecov { target, request } => {
+            tasks
+                .spawn(async move {
+                    let root = target.cwd.clone();
+                    let scope = request.scope().trim().to_string();
+                    let result = tokio::task::spawn_blocking(move || {
+                            let scope_arg = (!scope.is_empty()).then_some(scope.as_str());
+                            supercharge_codecov::analyze(&root, scope_arg)
+                        })
+                        .await
+                        .map(Box::new)
+                        .map_err(|error| format!("Could not run the codecov checks: {error}"));
+                    TaskResult::CodecovAnalyzed {
+                        target,
+                        request,
+                        result,
+                    }
+                });
+        }
         Effect::ApplyDoctorFix { target, plan } => {
             tasks
                 .spawn(async move {
@@ -5273,6 +5292,24 @@ pub(crate) fn execute(
                         result,
                     }
                 });
+        }
+        Effect::ProbeModelEffort { request } => {
+            tasks.spawn(async move {
+                let model_id = request.model_id.clone();
+                let efforts = tokio::task::spawn_blocking(move || {
+                        supercharge_shell::agent::provider_setup::probe_supported_efforts(
+                            &request.base_url,
+                            &request.api_key,
+                            request.format,
+                            &request.model_id,
+                            std::time::Duration::from_secs(8),
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                TaskResult::ModelEffortProbed { model_id, efforts }
+            });
         }
         Effect::PersistImageProviderSetup { setup, generation } => {
             tasks.spawn(async move {

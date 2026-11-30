@@ -52,6 +52,8 @@ pub enum SetupStep {
         message: String,
     },
     PickModel,
+    /// Asking the provider which effort levels this model accepts.
+    ProbingEffort,
     PickEffort,
     CustomModel,
     Saving,
@@ -100,6 +102,18 @@ pub struct SetupModalState {
     pending_unknown: Option<String>,
     /// Live `/models` fetch is in flight while a seeded catalog is already shown.
     live_refreshing: bool,
+    /// Provider + model whose effort menu is being discovered by
+    /// [`SetupOutcome::ProbeEffort`]; the reply reopens `PickEffort`.
+    probe_request: Option<EffortProbeRequest>,
+}
+
+/// What an effort probe needs to reach the provider without a saved setup.
+#[derive(Debug, Clone)]
+pub struct EffortProbeRequest {
+    pub base_url: String,
+    pub api_key: String,
+    pub format: SetupWireFormat,
+    pub model_id: String,
 }
 
 #[derive(Debug)]
@@ -123,6 +137,9 @@ pub enum SetupOutcome {
         model_id: String,
         effort: Option<String>,
     },
+    /// Ask the provider which effort levels `model_id` accepts before
+    /// [`SetupStep::PickEffort`] lists them.
+    ProbeEffort(EffortProbeRequest),
     /// Start Mistral console browser sign-in (PKCE). The URL is kept off this value.
     StartMistralBrowser {
         generation: u64,
@@ -248,6 +265,7 @@ impl SetupModalState {
             codex_status: String::new(),
             pending_unknown: None,
             live_refreshing: false,
+            probe_request: None,
         }
     }
 
@@ -789,6 +807,13 @@ pub fn handle_setup_key(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                 state.step = SetupStep::ApiKey;
                 SetupOutcome::Changed
             }
+            SetupStep::ProbingEffort => {
+                state.probe_request = None;
+                state.step = SetupStep::PickModel;
+                state.pending_model = None;
+                state.selected = 0;
+                SetupOutcome::Changed
+            }
             SetupStep::PickEffort => {
                 state.step = SetupStep::PickModel;
                 state.pending_model = None;
@@ -803,7 +828,9 @@ pub fn handle_setup_key(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
     }
 
     match &state.step {
-        SetupStep::Fetching | SetupStep::Saving => SetupOutcome::Unchanged,
+        SetupStep::Fetching | SetupStep::Saving | SetupStep::ProbingEffort => {
+            SetupOutcome::Unchanged
+        }
         SetupStep::MistralAuthChoice => handle_mistral_auth_choice(state, key),
         SetupStep::BrowserSignIn => handle_browser_sign_in(state, key),
         SetupStep::CodexSignIn => handle_codex_sign_in(state, key),
@@ -851,6 +878,7 @@ pub fn handle_setup_paste(state: &mut SetupModalState, text: &str) -> SetupOutco
             _ => SetupOutcome::Changed,
         },
         SetupStep::PickEffort
+        | SetupStep::ProbingEffort
         | SetupStep::PickFormat
         | SetupStep::MistralAuthChoice
         | SetupStep::BrowserSignIn
@@ -1257,22 +1285,29 @@ fn accept_pick_model_enter(state: &mut SetupModalState) -> SetupOutcome {
 
 fn accept_listed_model(state: &mut SetupModalState, model: ProviderModel) -> SetupOutcome {
     if state.picker_only && model.supports_thinking {
-        state.effort_levels =
+        // The catalog's guess is a fallback: ask the provider which levels it
+        // really takes, then open the picker with the answer.
+        let levels: Vec<String> =
             supercharge_shell::agent::provider_setup::reasoning_effort_ids_for_model(&model.id)
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect();
-        if state.effort_levels.is_empty() {
-            state.effort_levels = ["high", "medium", "low"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-        }
+        state.effort_levels = levels;
+        let request = EffortProbeRequest {
+            base_url: state.base_url.text().trim().to_owned(),
+            api_key: state.api_key.text().trim().to_owned(),
+            format: state.format,
+            model_id: model.id.clone(),
+        };
         state.pending_model = Some(model);
         state.selected = 0;
         state.filter.reset();
-        state.step = SetupStep::PickEffort;
-        return SetupOutcome::Changed;
+        if request.base_url.is_empty() {
+            return open_effort_step(state);
+        }
+        state.probe_request = Some(request.clone());
+        state.step = SetupStep::ProbingEffort;
+        return SetupOutcome::ProbeEffort(request);
     }
     if state.picker_only && !state.models_from_api {
         return SetupOutcome::SwitchSession {
@@ -1281,6 +1316,39 @@ fn accept_listed_model(state: &mut SetupModalState, model: ProviderModel) -> Set
         };
     }
     save_selected_model(state, model.id, model.name)
+}
+
+/// Open `PickEffort` for the pending model, keeping its current menu.
+fn open_effort_step(state: &mut SetupModalState) -> SetupOutcome {
+    state.selected = 0;
+    state.step = SetupStep::PickEffort;
+    SetupOutcome::Changed
+}
+
+/// Apply a finished effort probe. `efforts` is the provider's own list, or
+/// `None` when it said nothing usable.
+pub(crate) fn apply_effort_probe(
+    state: &mut SetupModalState,
+    model_id: &str,
+    efforts: Option<Vec<String>>,
+) -> SetupOutcome {
+    let is_current = state
+        .pending_model
+        .as_ref()
+        .is_some_and(|model| model.id == model_id);
+    if !is_current || !matches!(state.step, SetupStep::ProbingEffort) {
+        return SetupOutcome::Unchanged;
+    }
+    state.probe_request = None;
+    if let Some(efforts) = efforts.filter(|list| !list.is_empty()) {
+        state.effort_levels = efforts;
+    } else if state.effort_levels.is_empty() {
+        state.effort_levels = ["high", "medium", "low"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    }
+    open_effort_step(state)
 }
 
 fn handle_pick_effort(state: &mut SetupModalState, key: &KeyEvent) -> SetupOutcome {
@@ -1396,6 +1464,7 @@ pub fn render_setup_modal(buf: &mut Buffer, area: Rect, state: &mut SetupModalSt
         SetupStep::Fetching => format!("{prefix}  ·  fetching models"),
         SetupStep::FetchError { .. } => format!("{prefix}  ·  error"),
         SetupStep::PickModel => format!("{prefix}  ·  choose model"),
+        SetupStep::ProbingEffort => format!("{prefix}  ·  checking thinking effort"),
         SetupStep::PickEffort => format!("{prefix}  ·  thinking effort"),
         SetupStep::CustomModel => format!("{prefix}  ·  custom model id"),
         SetupStep::Saving => format!("{prefix}  ·  saving"),
@@ -1523,6 +1592,12 @@ pub fn render_setup_modal(buf: &mut Buffer, area: Rect, state: &mut SetupModalSt
             render_status(buf, inner, &theme, message);
         }
         SetupStep::PickModel => render_model_list(buf, inner, &theme, state),
+        SetupStep::ProbingEffort => render_status(
+            buf,
+            inner,
+            &theme,
+            "Asking the provider which thinking levels it accepts…",
+        ),
         SetupStep::PickEffort => render_effort_list(buf, inner, &theme, state),
     }
 }
@@ -1662,6 +1737,11 @@ fn shortcuts_for(step: &SetupStep) -> Vec<Shortcut<'static>> {
                 id: 2,
             },
         ],
+        SetupStep::ProbingEffort => vec![Shortcut {
+            label: "Esc back",
+            clickable: false,
+            id: 1,
+        }],
         SetupStep::PickEffort => vec![
             Shortcut {
                 label: "Enter set effort",

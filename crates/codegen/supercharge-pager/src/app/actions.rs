@@ -610,6 +610,10 @@ pub enum Action {
     },
     /// Open the thinking-effort picker for the session's current model.
     OpenEffortPicker,
+    /// Ask the provider which effort levels a model accepts, from its rejection message.
+    ProbeModelEffort {
+        request: crate::views::setup_modal::EffortProbeRequest,
+    },
     /// Fetch `/models` for the in-progress setup wizard.
     FetchProviderModels {
         base_url: String,
@@ -2366,6 +2370,12 @@ pub enum Effect {
         terminal: crate::terminal::TerminalContext,
         request: crate::slash::command::DoctorRequest,
     },
+    /// Run the local codecov engine off the event-loop thread; the report comes
+    /// back through [`TaskResult::CodecovAnalyzed`].
+    RunCodecov {
+        target: DoctorFixTarget,
+        request: crate::slash::commands::codecov::CodecovRequest,
+    },
     ApplyDoctorFix {
         target: DoctorFixTarget,
         plan: Box<crate::diagnostics::FixPlan>,
@@ -2382,6 +2392,10 @@ pub enum Effect {
     PersistProviderSetup {
         setup: supercharge_shell::agent::provider_setup::ProviderSetup,
         generation: u64,
+    },
+    /// Ask the provider which effort levels the chosen model accepts.
+    ProbeModelEffort {
+        request: crate::views::setup_modal::EffortProbeRequest,
     },
     PersistImageProviderSetup {
         setup: supercharge_shell::agent::provider_setup::ProviderSetup,
@@ -3352,6 +3366,13 @@ pub enum TaskResult {
         target: DoctorFixTarget,
         result: Result<crate::diagnostics::FixOutcome, String>,
     },
+    /// The local codecov engine finished; the report is rendered or turned
+    /// into the fix prompt by the dispatch handler.
+    CodecovAnalyzed {
+        target: DoctorFixTarget,
+        request: crate::slash::commands::codecov::CodecovRequest,
+        result: Result<Box<supercharge_codecov::Report>, String>,
+    },
     ProviderModelsFetched {
         generation: u64,
         result: Result<Vec<supercharge_shell::agent::provider_setup::ProviderModel>, String>,
@@ -3360,6 +3381,11 @@ pub enum TaskResult {
         generation: u64,
         model_id: String,
         result: Result<(), String>,
+    },
+    /// Provider effort probe finished; `efforts` is `None` when it said nothing usable.
+    ModelEffortProbed {
+        model_id: String,
+        efforts: Option<Vec<String>>,
     },
     ImageProviderSetupSaved {
         generation: u64,

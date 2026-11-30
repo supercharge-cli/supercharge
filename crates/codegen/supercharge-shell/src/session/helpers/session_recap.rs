@@ -62,6 +62,14 @@ pub(crate) fn build_instruction_items(
         conversation
     };
 
+    // Side-calls (title, turn summary) copy the conversation verbatim to stay
+    // cache-aligned, which would carry every image the turn produced and can exceed a
+    // model's image cap. Apply the same ceiling the main request uses.
+    let _ = supercharge_chat_state::image_budget::cap_inline_images(
+        &mut items,
+        supercharge_chat_state::image_budget::inline_image_cap(),
+    );
+
     pop_trailing_tool_run(&mut items);
 
     items.push(ConversationItem::user(instruction));

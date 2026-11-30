@@ -708,6 +708,104 @@ pub fn provider_models_list_url(base_url: &str) -> String {
     format!("{base}/v1/models")
 }
 
+/// Chat endpoint for a provider base URL, mirroring `provider_models_list_url`'s
+/// `/v1` handling.
+fn provider_chat_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let lower = base.to_ascii_lowercase();
+    if lower.ends_with("/v1")
+        || lower.ends_with("/anthropic")
+        || lower.ends_with("paas/v4")
+        || lower.contains("/openai")
+        || lower.contains("compatible-mode")
+        || lower.contains("/v1/")
+    {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    }
+}
+
+/// Effort levels a provider actually accepts for `model`, learned from the
+/// provider's own rejection message.
+///
+/// Sends one tiny request claiming an effort no provider supports; a 400 that
+/// names the supported values is the answer. Returns `None` when the provider
+/// accepts the sentinel (the model takes any effort) or the reply says nothing
+/// useful, so callers fall back to their default menu.
+pub fn probe_supported_efforts(
+    base_url: &str,
+    api_key: &str,
+    format: SetupWireFormat,
+    model: &str,
+    timeout: std::time::Duration,
+) -> Option<Vec<String>> {
+    if format == SetupWireFormat::Anthropic {
+        return None;
+    }
+    let base_url = normalize_provider_base_url(base_url).ok()?;
+    let endpoint = provider_chat_url(&base_url);
+    let mut body = serde_json::Map::new();
+    body.insert("model".into(), serde_json::json!(model));
+    body.insert(
+        "messages".into(),
+        serde_json::json!([{ "role": "user", "content": "Reply with OK." }]),
+    );
+    body.insert("max_tokens".into(), serde_json::json!(16));
+    body.insert("stream".into(), serde_json::json!(false));
+    body.insert(
+        "reasoning_effort".into(),
+        serde_json::json!(SENTINEL_EFFORT),
+    );
+    let client = crate::http::shared_startup_blocking_client();
+    let request = client
+        .post(&endpoint)
+        .timeout(timeout)
+        .json(&serde_json::Value::Object(body));
+    let request = apply_catalog_auth(request, &endpoint, &base_url, api_key, format);
+    let response = request.send().ok()?;
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    match status.as_u16() {
+        // The provider took the sentinel, so it does not gate effort values.
+        200..=299 => None,
+        400 | 422 => parse_supported_efforts(&text).or(Some(Vec::new())),
+        _ => None,
+    }
+}
+
+/// Effort value that no real provider accepts, used to elicit the supported list.
+const SENTINEL_EFFORT: &str = "test";
+
+/// Pull the supported effort ids out of a provider's rejection message, keeping
+/// only levels this client can send. Order follows the provider's own listing.
+fn parse_supported_efforts(body: &str) -> Option<Vec<String>> {
+    let lower = body.to_ascii_lowercase();
+    let marker = lower.find("supported values")?;
+    let after = &body[marker..];
+    let open = after.find('[')?;
+    let close = after[open..].find(']')? + open;
+    let listed = &after[open + 1..close];
+    let mut efforts: Vec<String> = Vec::new();
+    for raw in listed.split(',') {
+        let cleaned = raw
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"' || c == '`')
+            .trim()
+            .to_ascii_lowercase();
+        if cleaned.is_empty()
+            || cleaned
+                .parse::<crate::sampling::types::ReasoningEffort>()
+                .is_err()
+            || efforts.iter().any(|seen| *seen == cleaned)
+        {
+            continue;
+        }
+        efforts.push(cleaned);
+    }
+    (!efforts.is_empty()).then_some(efforts)
+}
+
 fn looks_anthropic(base_url: &str, format: SetupWireFormat) -> bool {
     if format == SetupWireFormat::Anthropic {
         return true;
@@ -2311,6 +2409,47 @@ fn load_existing_provider_setup_for_model_at(
     let parsed = toml::from_str::<toml::Value>(&content).ok()?;
     model_entry_provider_setup(&parsed, model_id)
         .or_else(|| load_existing_provider_setup_details_at(path))
+}
+
+#[cfg(test)]
+mod effort_probe_tests {
+    use super::*;
+
+    #[test]
+    fn reads_supported_values_from_a_rejection() {
+        let body = r#"{"error":{"message":"Bad request (400): reasoning_effort 'test' is not supported for this model; supported values: ['low', 'high', 'max']"}}"#;
+        assert_eq!(
+            parse_supported_efforts(body),
+            Some(vec!["low".to_owned(), "high".to_owned(), "max".to_owned()])
+        );
+    }
+
+    #[test]
+    fn keeps_only_levels_this_client_can_send() {
+        let body = "supported values: ['low', 'turbo', 'xhigh']";
+        assert_eq!(
+            parse_supported_efforts(body),
+            Some(vec!["low".to_owned(), "xhigh".to_owned()])
+        );
+    }
+
+    #[test]
+    fn message_without_the_marker_yields_nothing() {
+        assert_eq!(parse_supported_efforts("model not found"), None);
+        assert_eq!(parse_supported_efforts("supported values: []"), None);
+    }
+
+    #[test]
+    fn chat_url_respects_the_v1_suffix() {
+        assert_eq!(
+            provider_chat_url("https://api.example.com/v1"),
+            "https://api.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            provider_chat_url("https://api.example.com"),
+            "https://api.example.com/v1/chat/completions"
+        );
+    }
 }
 
 #[cfg(test)]

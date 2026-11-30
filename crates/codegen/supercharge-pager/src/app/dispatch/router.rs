@@ -1230,6 +1230,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
         Action::OpenLiveModelPickerUnknown { model_id } => {
             dispatch_open_live_model_picker_unknown(app, model_id)
         }
+        Action::ProbeModelEffort { request } => vec![Effect::ProbeModelEffort { request }],
         Action::OpenEffortPicker => dispatch_open_effort_picker(app),
         Action::FetchProviderModels {
             base_url,

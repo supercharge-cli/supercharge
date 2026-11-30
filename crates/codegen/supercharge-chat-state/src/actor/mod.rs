@@ -32,6 +32,8 @@ pub struct ChatStateActor {
     state: ChatState,
     /// Pruning configuration for tool-result trimming.
     pruning_config: PruningConfig,
+    /// Hard ceiling on inline images per request, from `[images] max_per_request`.
+    max_inline_images: usize,
     /// Persistence implementation — owned exclusively, called with `&mut self`.
     persistence: Box<dyn ChatPersistence>,
     /// Channel to receive commands from handles.
@@ -68,11 +70,33 @@ impl ChatStateActor {
         )
     }
 
-    /// Spawn the actor with a custom pruning config.
+    /// Spawn the actor with a custom pruning config and inline-image ceiling.
     pub fn spawn_with_pruning(
         initial_conversation: Vec<ConversationItem>,
         sampling_config: SamplingConfig,
         pruning_config: PruningConfig,
+        persistence: Box<dyn ChatPersistence>,
+        event_tx: mpsc::UnboundedSender<ChatStateEvent>,
+        cancellation_token: tokio_util::sync::CancellationToken,
+    ) -> ChatStateHandle {
+        Self::spawn_with_config(
+            initial_conversation,
+            sampling_config,
+            pruning_config,
+            crate::image_budget::DEFAULT_MAX_INLINE_IMAGES,
+            persistence,
+            event_tx,
+            cancellation_token,
+        )
+    }
+
+    /// Spawn the actor with a custom pruning config and an explicit per-request
+    /// inline-image ceiling (`[images] max_per_request`).
+    pub fn spawn_with_config(
+        initial_conversation: Vec<ConversationItem>,
+        sampling_config: SamplingConfig,
+        pruning_config: PruningConfig,
+        max_inline_images: usize,
         persistence: Box<dyn ChatPersistence>,
         event_tx: mpsc::UnboundedSender<ChatStateEvent>,
         cancellation_token: tokio_util::sync::CancellationToken,
@@ -82,6 +106,7 @@ impl ChatStateActor {
         let actor = ChatStateActor {
             state: ChatState::new(initial_conversation, sampling_config),
             pruning_config,
+            max_inline_images,
             persistence,
             cmd_rx,
             event_tx,

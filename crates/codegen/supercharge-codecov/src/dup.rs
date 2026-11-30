@@ -1,12 +1,11 @@
 //! Self-contained duplicate-code scanner.
 //!
 //! Each file is normalized (trimmed, blank and comment-only lines dropped) and
-//! hashed in 6-line sliding windows. A window is "matched" when its hash also
-//! occurs in another file (or a disjoint range of the same file); consecutive
-//! matched windows chain into maximal segments, and segments from different
-//! files (or disjoint ranges) pair into reported blocks. Files stream one at a
-//! time and memory is one hash plus one location per window, so the scan is
-//! cheap on CPU and RAM.
+//! hashed in 6-line sliding windows. Every `(file, window)` a hash occurs at is
+//! recorded; two occurrences at a fixed offset form a pair, and consecutive
+//! pairs with the same offset chain into a reported block, so only genuinely
+//! identical runs are reported. A hash with too many occurrences is treated as
+//! boilerplate and skipped, keeping the pairing work bounded.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,7 +22,6 @@ const SOURCE_EXTS: &[&str] = &[
 ];
 
 const IGNORED_DIRS: &[&str] = &[
-    ".git",
     "target",
     "node_modules",
     "dist",
@@ -37,7 +35,14 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 
 /// Cap total segments so pathological boilerplate stays linear.
-const MAX_SEGMENTS: usize = 256;
+/// A window shared by more than this many places is boilerplate (repeated
+/// braces or imports), not a meaningful duplicate; pairing it is quadratic.
+const MAX_OCCURRENCES_PER_HASH: usize = 8;
+
+/// Cap the walk so a workspace with vendored trees stays bounded.
+const MAX_FILES: usize = 20_000;
+
+const MAX_DEPTH: usize = 24;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DupLocation {
@@ -62,8 +67,8 @@ pub fn scan_duplication(
     max_blocks: usize,
 ) -> (Vec<DupBlock>, usize) {
     let files = collect_source_files(root, scope);
-    let mut hash_counts: HashMap<u64, usize> = HashMap::new();
-    let mut per_file: Vec<(Vec<usize>, Vec<u64>)> = Vec::new();
+    // window hash -> every `(file_idx, window_idx)` it occurs at, in scan order
+    let mut occurrences: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
     let mut file_paths: Vec<String> = Vec::new();
     let mut line_maps: Vec<Vec<usize>> = Vec::new();
 
@@ -75,40 +80,60 @@ pub fn scan_duplication(
         if lines.len() < WINDOW {
             continue;
         }
-        let mut hashes = Vec::with_capacity(lines.len() - WINDOW + 1);
+        let file_idx = file_paths.len();
         for start in 0..=(lines.len() - WINDOW) {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             lines[start..start + WINDOW].hash(&mut hasher);
-            let hash = hasher.finish();
-            hashes.push(hash);
-            *hash_counts.entry(hash).or_default() += 1;
+            occurrences
+                .entry(hasher.finish())
+                .or_default()
+                .push((file_idx, start));
         }
-        file_paths.push(path.display().to_string());
+        file_paths.push(
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+        );
         line_maps.push(map);
-        per_file.push(((0..hashes.len()).collect(), hashes));
     }
 
-    let mut segments: Vec<Segment> = Vec::new();
-    for (file_idx, (positions, hashes)) in per_file.iter().enumerate() {
-        let mut run: Vec<usize> = Vec::new();
-        for (&window_idx, &hash) in positions.iter().zip(hashes.iter()) {
-            if hash_counts.get(&hash).copied().unwrap_or(0) >= 2 {
-                run.push(window_idx);
-                continue;
+    let mut pairs: Vec<(PairKey, usize, usize)> = Vec::new();
+    for entries in occurrences.values() {
+        // A hash shared by many windows is boilerplate (blank-ish lines), not a
+        // meaningful duplicate; cap the pairing work.
+        let entries = &entries[..entries.len().min(MAX_OCCURRENCES_PER_HASH)];
+        for i in 0..entries.len() {
+            for j in (i + 1)..entries.len() {
+                let (file_a, window_a) = entries[i];
+                let (file_b, window_b) = entries[j];
+                let delta = window_b as isize - window_a as isize;
+                pairs.push(((file_a, file_b, delta), window_a, window_b));
             }
-            if let Some(segment) = take_run(&mut run, WINDOW) {
-                segments.push((file_idx, segment.0, segment.1));
-            }
-        }
-        if let Some(segment) = take_run(&mut run, WINDOW) {
-            segments.push((file_idx, segment.0, segment.1));
         }
     }
-    segments.sort_unstable();
-    segments.truncate(MAX_SEGMENTS);
+    pairs.sort_unstable();
 
     let mut candidates: Vec<DupBlock> = Vec::new();
-    pair_segments(&segments, &file_paths, &line_maps, &mut candidates);
+    let mut chain: Option<(PairKey, usize, usize, usize, usize)> = None;
+    for &(key, window_a, window_b) in &pairs {
+        match chain {
+            Some((chain_key, start_a, start_b, last_a, last_b))
+                if chain_key == key && last_a + 1 == window_a && last_b + 1 == window_b =>
+            {
+                chain = Some((chain_key, start_a, start_b, window_a, window_b));
+            }
+            _ => {
+                if let Some(finished) = chain.take() {
+                    push_block(finished, &file_paths, &line_maps, &mut candidates);
+                }
+                chain = Some((key, window_a, window_b, window_a, window_b));
+            }
+        }
+    }
+    if let Some(finished) = chain {
+        push_block(finished, &file_paths, &line_maps, &mut candidates);
+    }
 
     let mut blocks = dedup_overlaps(candidates);
     blocks.sort_by_key(|block| std::cmp::Reverse(block.lines));
@@ -117,72 +142,75 @@ pub fn scan_duplication(
     (blocks, total)
 }
 
-/// A maximal chain of matched windows inside one file:
-/// `(file_idx, normalized_start, normalized_end_inclusive)`.
-type Segment = (usize, usize, usize);
+/// `(file_a, file_b, window_b - window_a)`: windows with the same key sit at a
+/// fixed offset from each other, so runs of them are genuinely identical.
+type PairKey = (usize, usize, isize);
 
-/// Flush the current run of consecutive window indices as a segment, or `None`
-/// when the run is empty.
-fn take_run(run: &mut Vec<usize>, window: usize) -> Option<(usize, usize)> {
-    let last = *run.last()?;
-    let first = run[0];
-    run.clear();
-    Some((first, last + window - 1))
-}
-
-/// Emit a block for every pair of segments that are in different files or
-/// disjoint ranges of the same file; the duplicated extent is the shorter span.
-fn pair_segments(
-    segments: &[Segment],
+/// Convert a chained run of identical windows into a reported block.
+fn push_block(
+    (key, start_a, start_b, last_a, last_b): (PairKey, usize, usize, usize, usize),
     files: &[String],
     maps: &[Vec<usize>],
     out: &mut Vec<DupBlock>,
 ) {
-    for i in 0..segments.len() {
-        for j in (i + 1)..segments.len() {
-            let (file_a, start_a, end_a) = segments[i];
-            let (file_b, start_b, end_b) = segments[j];
-            if file_a == file_b && start_a <= end_b && start_b <= end_a {
-                continue;
-            }
-            let lines = (end_a - start_a + 1).min(end_b - start_b + 1);
-            out.push(DupBlock {
-                locations: vec![
-                    DupLocation {
-                        file: files[file_a].clone(),
-                        start: maps[file_a][start_a],
-                        end: maps[file_a][end_a],
-                    },
-                    DupLocation {
-                        file: files[file_b].clone(),
-                        start: maps[file_b][start_b],
-                        end: maps[file_b][end_b],
-                    },
-                ],
-                lines,
-            });
-        }
-    }
+    let (file_a, file_b, _) = key;
+    let end_a = last_a + WINDOW - 1;
+    let end_b = last_b + WINDOW - 1;
+    let lines = end_a - start_a + 1;
+    out.push(DupBlock {
+        locations: vec![
+            DupLocation {
+                file: files[file_a].clone(),
+                start: maps[file_a][start_a],
+                end: maps[file_a][end_a],
+            },
+            DupLocation {
+                file: files[file_b].clone(),
+                start: maps[file_b][start_b],
+                end: maps[file_b][end_b],
+            },
+        ],
+        lines,
+    });
 }
 
 /// Drop blocks whose span is contained in an already-accepted larger block in
-/// the same file, keeping the maximal representatives.
+/// the same file, keeping the maximal representatives. Accepted spans are
+/// indexed per file so the check does not rescan every earlier block.
 fn dedup_overlaps(mut candidates: Vec<DupBlock>) -> Vec<DupBlock> {
+    // Largest first so a later, smaller block is dropped as contained.
     candidates.sort_by_key(|block| std::cmp::Reverse(block.lines));
+    // file -> accepted spans that start there, so a lookup only scans the
+    // spans whose start could contain this one.
+    let mut by_file: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let mut accepted: Vec<DupBlock> = Vec::new();
     for block in candidates {
-        let contained = accepted.iter().any(|kept| {
-            block.locations.iter().all(|loc| {
-                kept.locations
-                    .iter()
-                    .any(|k| k.file == loc.file && loc.start >= k.start && loc.end <= k.end)
-            })
-        });
-        if !contained {
-            accepted.push(block);
+        let contained = block
+            .locations
+            .iter()
+            .all(|loc| span_contained(by_file.get(&loc.file), loc));
+        if contained {
+            continue;
         }
+        for loc in &block.locations {
+            by_file
+                .entry(loc.file.clone())
+                .or_default()
+                .push((loc.start, loc.end));
+        }
+        accepted.push(block);
     }
     accepted
+}
+
+/// `true` when an accepted span in the same file fully covers `loc`.
+fn span_contained(same_file: Option<&Vec<(usize, usize)>>, loc: &DupLocation) -> bool {
+    let Some(spans) = same_file else {
+        return false;
+    };
+    spans
+        .iter()
+        .any(|&(start, end)| loc.start >= start && loc.end <= end)
 }
 
 /// Trim each line and drop blank and comment-only lines, keeping the original
@@ -209,8 +237,11 @@ fn is_comment_only(line: &str) -> bool {
 
 fn collect_source_files(root: &Path, scope: Option<&str>) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -219,24 +250,33 @@ fn collect_source_files(root: &Path, scope: Option<&str>) -> Vec<PathBuf> {
             let name = entry.file_name();
             let name = name.to_string_lossy().to_string();
             if path.is_dir() {
-                if !IGNORED_DIRS.contains(&name.as_str()) {
-                    stack.push(path);
+                if should_descend(&name) {
+                    stack.push((path, depth + 1));
                 }
                 continue;
             }
             if !has_source_ext(&name) {
                 continue;
             }
-            if let Some(scope) = scope {
-                if !in_scope(root, &path, scope) {
-                    continue;
-                }
+            if let Some(scope) = scope
+                && !in_scope(root, &path, scope)
+            {
+                continue;
             }
             files.push(path);
+            if files.len() >= MAX_FILES {
+                break 'walk;
+            }
         }
     }
     files.sort();
     files
+}
+
+/// Vendor, cache and dot directories never hold the user's own sources; the
+/// dot check catches `.cargo`, `.venv`, `.cargo-docker` and similar trees.
+fn should_descend(name: &str) -> bool {
+    !IGNORED_DIRS.contains(&name) && !name.starts_with('.')
 }
 
 fn has_source_ext(name: &str) -> bool {
@@ -306,6 +346,43 @@ fn totally_different() -> u32 {
         assert!(files.contains(&"a.rs") && files.contains(&"b.rs"));
         assert_eq!(blocks[0].locations[0].start, 1);
         assert_eq!(blocks[0].locations[0].end, 8);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn files_sharing_only_stray_lines_are_not_duplicates() {
+        let root = temp_tree("stray");
+        // Each window is unique to its file, so the two must not pair up even
+        // though both contain lines that also appear elsewhere.
+        let a = "fn alpha_one() {\n    let a1 = 1;\n    let a2 = 2;\n    let a3 = 3;\n    let a4 = 4;\n    let a5 = 5;\n    let a6 = 6;\n}\n";
+        let b = "fn beta_one() {\n    let b1 = 11;\n    let b2 = 12;\n    let b3 = 13;\n    let b4 = 14;\n    let b5 = 15;\n    let b6 = 16;\n}\n";
+        write(&root.join("src/a.rs"), a);
+        write(&root.join("src/b.rs"), b);
+        let (blocks, total) = scan_duplication(&root, None, 20);
+        assert!(blocks.is_empty(), "unexpected blocks: {blocks:?}");
+        assert_eq!(total, 0);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn dot_directories_are_pruned() {
+        let root = temp_tree("dotdirs");
+        write(&root.join("src/a.rs"), SHARED);
+        write(&root.join(".cargo/vendor/b.rs"), SHARED);
+        let (blocks, _) = scan_duplication(&root, None, 20);
+        assert!(blocks.is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn reported_files_are_relative_to_the_root() {
+        let root = temp_tree("relative");
+        write(&root.join("src/a.rs"), &format!("{SHARED}\n{UNIQUE}\n"));
+        write(&root.join("src/b.rs"), SHARED);
+        let (blocks, _) = scan_duplication(&root, None, 20);
+        assert_eq!(blocks.len(), 1);
+        let file = &blocks[0].locations[0].file;
+        assert_eq!(file, "src/a.rs");
         fs::remove_dir_all(&root).ok();
     }
 

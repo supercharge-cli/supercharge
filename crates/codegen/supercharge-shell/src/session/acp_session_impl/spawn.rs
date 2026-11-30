@@ -556,6 +556,20 @@ pub(crate) async fn spawn_session_actor(
         )
     };
     drop(web_search_config_span);
+    // Per-request inline-image ceiling from `[images] max_per_request`.
+    let max_inline_images = crate::config::load_effective_config()
+        .ok()
+        .and_then(|cfg| {
+            cfg.get("images")?
+                .get("max_per_request")?
+                .as_integer()
+                .and_then(|n| usize::try_from(n).ok())
+        })
+        .filter(|n| *n > 0)
+        .unwrap_or(supercharge_chat_state::image_budget::DEFAULT_MAX_INLINE_IMAGES);
+    // Side-calls (title refresh, turn summary) have no session config in hand, so the
+    // same ceiling is published process-wide for them.
+    supercharge_chat_state::image_budget::set_inline_image_cap(max_inline_images);
     let embed_base_url = sampling_config.base_url.clone();
     let embed_api_key = sampling_config.api_key.clone();
     let session_pruning_config: crate::config::PruningConfig = memory_config.as_ref().map_or_else(
@@ -622,10 +636,11 @@ pub(crate) async fn spawn_session_actor(
         hard_clear_age_turns: session_pruning_config.hard_clear_age_turns,
     };
     let (chat_state_event_tx, chat_state_event_rx) = mpsc::unbounded_channel();
-    let chat_state_handle = supercharge_chat_state::ChatStateActor::spawn_with_pruning(
+    let chat_state_handle = supercharge_chat_state::ChatStateActor::spawn_with_config(
         conversation.clone(),
         chat_state_sampling_config,
         actor_pruning_config,
+        max_inline_images,
         Box::new(super::chat_persistence::ChannelChatPersistence::new(
             persistence.tx.clone(),
         )),

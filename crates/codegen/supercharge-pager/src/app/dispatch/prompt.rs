@@ -126,8 +126,8 @@ pub(super) fn dispatch_doctor(request: DoctorRequest, app: &mut AppView) -> Vec<
     vec![]
 }
 
-/// Run the native codecov engine against the session cwd and either render the
-/// report or queue the fix prompt for the confirmed gaps.
+/// Analyze the session cwd with the native codecov engine on a worker thread;
+/// the report is rendered (or turned into the fix prompt) when it returns.
 pub(super) fn dispatch_codecov(
     request: crate::slash::commands::codecov::CodecovRequest,
     app: &mut AppView,
@@ -135,17 +135,36 @@ pub(super) fn dispatch_codecov(
     let ActiveView::Agent(agent_id) = app.active_view else {
         return vec![];
     };
-    let scope = request.scope().trim().to_string();
-    let scope_arg = (!scope.is_empty()).then_some(scope.as_str());
-    let report = {
-        let Some(agent) = app.agents.get(&agent_id) else {
-            return vec![];
-        };
-        supercharge_codecov::analyze(&agent.session.cwd, scope_arg)
-    };
     let Some(agent) = app.agents.get_mut(&agent_id) else {
         return vec![];
     };
+    agent.scrollback.push_block(RenderBlock::system(
+        "Running local codecov checks (coverage + duplication)...",
+    ));
+    vec![Effect::RunCodecov {
+        target: doctor_fix_target(agent),
+        request,
+    }]
+}
+
+/// Render a finished codecov run into the scrollback, or queue the fix turn.
+pub(super) fn apply_codecov_report(
+    target: &DoctorFixTarget,
+    request: &crate::slash::commands::codecov::CodecovRequest,
+    report: &supercharge_codecov::Report,
+    app: &mut AppView,
+) -> Vec<Effect> {
+    let Some(agent) = app.agents.get_mut(&target.agent_id) else {
+        return vec![];
+    };
+    // The analysis ran against `target.cwd`; only report into the session that
+    // still lives there.
+    if agent.session.cwd != target.cwd {
+        agent.scrollback.push_block(RenderBlock::system(
+            "Discarded the codecov report because the session changed while it ran. Run /codecov again.",
+        ));
+        return vec![];
+    }
     if request.is_fix() {
         let gap_count = report.dups.len()
             + report
@@ -170,7 +189,8 @@ pub(super) fn dispatch_codecov(
         agent.scrollback.push_block(RenderBlock::system(format!(
             "Queued a fix turn for {gap_count} gap(s); the agent will only touch the listed items."
         )));
-        return vec![];
+        // Queuing alone never starts the turn; the queue is drained explicitly.
+        return super::queue::maybe_drain_queue_and_note_peek(app, target.agent_id);
     }
     agent
         .scrollback

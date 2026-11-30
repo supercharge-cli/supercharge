@@ -1854,6 +1854,9 @@ pub(super) fn apply_setup_outcome(
             provider_id,
             generation,
         }),
+        SetupOutcome::ProbeEffort(request) => {
+            InputOutcome::Action(Action::ProbeModelEffort { request })
+        }
         SetupOutcome::SwitchSession { model_id, effort } => {
             agent.active_modal = None;
             InputOutcome::Action(Action::SwitchModel {

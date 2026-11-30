@@ -312,6 +312,254 @@ fn evict_images_to_budget(
     evicted
 }
 
+/// Default ceiling on inline images in one request. Models commonly reject requests
+/// carrying more than 8 with a codeless 400 ("Total number of images exceeds the
+/// maximum allowed of 8"), so the request history is trimmed well before that.
+pub const DEFAULT_MAX_INLINE_IMAGES: usize = 5;
+
+/// Process-wide ceiling used by request builders that have no session config in hand
+/// (summarization/title side-calls). Session setup calls [`set_inline_image_cap`] from
+/// `[images] max_per_request`; unset keeps [`DEFAULT_MAX_INLINE_IMAGES`].
+static INLINE_IMAGE_CAP: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_INLINE_IMAGES);
+
+/// Set the process-wide inline-image ceiling for side-calls. `0` is ignored (it would
+/// strip every image from every request).
+pub fn set_inline_image_cap(max_images: usize) {
+    if max_images > 0 {
+        INLINE_IMAGE_CAP.store(max_images, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The configured ceiling, falling back to [`DEFAULT_MAX_INLINE_IMAGES`].
+pub fn inline_image_cap() -> usize {
+    INLINE_IMAGE_CAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Force the newest `max_images` inline images and evict the rest, before the request
+/// is sent. Unlike [`apply_image_budget`] this is not size-triggered: it runs on every
+/// request so a long tool-calling turn cannot accumulate past a model's cap mid-turn,
+/// where no user-turn rewrite gets a chance to run.
+///
+/// Oldest images go first. User images become [`IMAGE_COMPACT_PLACEHOLDER`] (their
+/// `<image_description>` envelope, if any, stays); tool-result images are dropped with
+/// [`TOOL_IMAGE_COMPACT_NOTE`] appended to the result text. Returns how many were evicted.
+#[must_use]
+pub fn cap_inline_images(
+    items: &mut [ConversationItem],
+    max_images: usize,
+) -> usize {
+    let total = inline_image_count(items);
+    if total <= max_images {
+        return 0;
+    }
+    // Walk newest-first to pick survivors, then evict the rest. Conversation order is
+    // the age order: later items (and later parts within an item) are newer.
+    let mut remaining = max_images;
+    let mut keep_parts: std::collections::HashMap<usize, std::collections::HashSet<usize>> =
+        std::collections::HashMap::new();
+    for (item_idx, item) in items.iter().enumerate().rev() {
+        let parts: &[ContentPart] = match item {
+            ConversationItem::User(user) => &user.content,
+            ConversationItem::ToolResult(result) => &result.images,
+            _ => continue,
+        };
+        for (part_idx, part) in parts.iter().enumerate().rev() {
+            if !matches!(part, ContentPart::Image { .. }) {
+                continue;
+            }
+            if remaining > 0 {
+                keep_parts.entry(item_idx).or_default().insert(part_idx);
+                remaining -= 1;
+            }
+        }
+    }
+    let mut evicted = 0;
+    for (item_idx, item) in items.iter_mut().enumerate() {
+        let kept_here = keep_parts.get(&item_idx).cloned().unwrap_or_default();
+        match item {
+            ConversationItem::User(user) => {
+                let has_description = user_item_has_image_description(&user.content);
+                let mut next = Vec::with_capacity(user.content.len());
+                for (part_idx, part) in user.content.drain(..).enumerate() {
+                    match part {
+                        ContentPart::Image { .. } if !kept_here.contains(&part_idx) => {
+                            evicted += 1;
+                            if !has_description {
+                                next.push(ContentPart::Text {
+                                    text: std::sync::Arc::<str>::from(IMAGE_COMPACT_PLACEHOLDER),
+                                });
+                            }
+                        }
+                        other => next.push(other),
+                    }
+                }
+                user.content = next;
+            }
+            ConversationItem::ToolResult(result) => {
+                let before = result.images.len();
+                let mut idx = 0;
+                result.images.retain(|part| {
+                    let keep =
+                        !matches!(part, ContentPart::Image { .. }) || kept_here.contains(&idx);
+                    idx += 1;
+                    keep
+                });
+                let dropped = before - result.images.len();
+                if dropped > 0 {
+                    evicted += dropped;
+                    if !result.content.contains(TOOL_IMAGE_COMPACT_NOTE) {
+                        result.content =
+                            format!("{}\n\n{TOOL_IMAGE_COMPACT_NOTE}", result.content).into();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    evicted
+}
+
+/// True when any text part of `parts` already carries an `<image_description>` envelope.
+fn user_item_has_image_description(parts: &[ContentPart]) -> bool {
+    parts.iter().any(|part| match part {
+        ContentPart::Text { text } => text.contains("<image_description>"),
+        ContentPart::Image { .. } => false,
+    })
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+    use supercharge_sampling_types::conversation::UserItem;
+
+    fn img(url: &str) -> ContentPart {
+        ContentPart::Image { url: url.into() }
+    }
+
+    fn text(s: &str) -> ContentPart {
+        ContentPart::Text { text: s.into() }
+    }
+
+    fn user(parts: Vec<ContentPart>) -> ConversationItem {
+        ConversationItem::User(UserItem {
+            content: parts,
+            ..Default::default()
+        })
+    }
+
+    fn count(items: &[ConversationItem]) -> usize {
+        inline_image_count(items)
+    }
+
+    #[test]
+    fn under_cap_is_untouched() {
+        let mut items = vec![user(vec![
+            text("q"),
+            img("data:image/png;base64,A"),
+            img("data:image/png;base64,B"),
+        ])];
+        let evicted = cap_inline_images(&mut items, 5);
+        assert_eq!(evicted, 0);
+        assert_eq!(count(&items), 2);
+    }
+
+    #[test]
+    fn over_cap_keeps_newest_and_drops_oldest() {
+        let mut items = vec![
+            user(vec![img("data:image/png;base64,OLD1"), img("data:image/png;base64,OLD2")]),
+            ConversationItem::assistant("ok"),
+            user(vec![img("data:image/png;base64,NEW1")]),
+        ];
+        assert_eq!(count(&items), 3);
+        let evicted = cap_inline_images(&mut items, 1);
+        assert_eq!(evicted, 2);
+        assert_eq!(count(&items), 1, "only the newest survives");
+        let ConversationItem::User(last) = items.last().unwrap() else {
+            panic!("expected user item")
+        };
+        assert!(last.content.iter().any(|p| matches!(p, ContentPart::Image { url } if url.contains("NEW1"))));
+    }
+
+    #[test]
+    fn tool_result_images_count_toward_the_cap() {
+        let mut items = vec![
+            ConversationItem::tool_result_with_images(
+                "c1",
+                "read old.png",
+                vec![img("data:image/png;base64,T1")],
+            ),
+            ConversationItem::assistant("ok"),
+            ConversationItem::tool_result_with_images(
+                "c2",
+                "read new.png",
+                vec![img("data:image/png;base64,T2")],
+            ),
+        ];
+        let evicted = cap_inline_images(&mut items, 1);
+        assert_eq!(evicted, 1);
+        assert_eq!(count(&items), 1);
+        let ConversationItem::ToolResult(first) = &items[0] else {
+            panic!("expected tool result")
+        };
+        assert!(first.images.is_empty(), "oldest tool image dropped");
+        assert!(first.content.contains(TOOL_IMAGE_COMPACT_NOTE));
+    }
+
+    #[test]
+    fn dropping_tool_image_appends_note_once() {
+        let mut items = vec![ConversationItem::tool_result_with_images(
+            "c1",
+            "read a.png",
+            vec![img("data:image/png;base64,T1"), img("data:image/png;base64,T2")],
+        )];
+        assert_eq!(cap_inline_images(&mut items, 1), 1);
+        let ConversationItem::ToolResult(t) = &items[0] else {
+            panic!("expected tool result")
+        };
+        assert_eq!(t.images.len(), 1);
+        assert_eq!(
+            t.content.matches(TOOL_IMAGE_COMPACT_NOTE).count(),
+            1,
+            "one note per result, not per dropped image"
+        );
+    }
+
+    #[test]
+    fn user_image_drop_keeps_description_envelope() {
+        let mut items = vec![user(vec![
+            text("<image_description>\nan old shot\n</image_description>"),
+            img("data:image/png;base64,OLD"),
+            img("data:image/png;base64,NEW"),
+        ])];
+        assert_eq!(cap_inline_images(&mut items, 1), 1);
+        let ConversationItem::User(u) = &items[0] else {
+            panic!("expected user item")
+        };
+        // The envelope stays; no placeholder is added on top of a real description.
+        assert!(u.content.iter().any(|p| matches!(
+            p, ContentPart::Text { text } if text.contains("an old shot")
+        )));
+        assert!(!u.content.iter().any(|p| matches!(
+            p, ContentPart::Text { text } if text.contains(IMAGE_COMPACT_PLACEHOLDER)
+        )));
+    }
+
+    #[test]
+    fn zero_cap_strips_everything() {
+        let mut items = vec![
+            user(vec![img("data:image/png;base64,A")]),
+            ConversationItem::tool_result_with_images(
+                "c1",
+                "read",
+                vec![img("data:image/png;base64,B")],
+            ),
+        ];
+        assert_eq!(cap_inline_images(&mut items, 0), 2);
+        assert_eq!(count(&items), 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

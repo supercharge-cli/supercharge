@@ -1116,6 +1116,19 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             }
             vec![]
         }
+        TaskResult::CodecovAnalyzed {
+            target,
+            request,
+            result,
+        } => match result {
+            Ok(report) => super::prompt::apply_codecov_report(&target, &request, &report, app),
+            Err(error) => {
+                if let Some(agent) = app.agents.get_mut(&target.agent_id) {
+                    agent.scrollback.push_block(RenderBlock::system(error));
+                }
+                vec![]
+            }
+        },
         TaskResult::DoctorFixApplied { target, result } => {
             let message = match result {
                 Ok(outcome) => crate::diagnostics::format_fix_success(&outcome),
@@ -2565,6 +2578,39 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
                 state.apply_fetched_models(generation, result);
             }
             vec![]
+        }
+        TaskResult::ModelEffortProbed { model_id, efforts } => {
+            let mut efforts = efforts;
+            let outcome = app.agents.values_mut().find_map(|agent| {
+                let crate::views::modal::ActiveModal::ProviderSetup { state } =
+                    agent.active_modal.as_mut()?
+                else {
+                    return None;
+                };
+                Some(crate::views::setup_modal::apply_effort_probe(
+                    state,
+                    &model_id,
+                    efforts.take(),
+                ))
+            });
+            let Some(outcome) = outcome else {
+                return vec![];
+            };
+            let Some(agent_id) = app.active_view.agent_id() else {
+                return vec![];
+            };
+            let action = {
+                let Some(agent) = app.agents.get_mut(&agent_id) else {
+                    return vec![];
+                };
+                match crate::app::agent_view::apply_setup_outcome(agent, outcome) {
+                    crate::app::app_view::InputOutcome::Action(action) => Some(action),
+                    _ => None,
+                }
+            };
+            action
+                .map(|action| crate::app::dispatch::router::dispatch(action, app))
+                .unwrap_or_default()
         }
         TaskResult::ProviderSetupSaved {
             generation,
