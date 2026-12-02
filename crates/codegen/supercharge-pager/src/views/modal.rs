@@ -302,6 +302,10 @@ pub enum ActiveModal {
     ProviderSetup {
         state: Box<crate::views::setup_modal::SetupModalState>,
     },
+    /// Web-search provider wizard (`/search_setup`).
+    SearchSetup {
+        state: Box<crate::views::search_setup_modal::SearchSetupState>,
+    },
     /// Tabbed usage / session-info modal (`/usage`, `/session-info`,
     /// `/context`, context-bar click). Boxed — holds fetched snapshots.
     UsageInfo {
@@ -685,6 +689,7 @@ impl ActiveModal {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::ProviderSetup { .. }
+            | ActiveModal::SearchSetup { .. }
             | ActiveModal::UsageInfo { .. }
             | ActiveModal::RememberNoteReview { .. } => vec![],
         }
@@ -716,6 +721,7 @@ impl ActiveModal {
             ActiveModal::MemoryBrowser { .. } => "Memory",
             ActiveModal::Settings { .. } => crate::views::settings_modal::MODAL_TITLE,
             ActiveModal::ProviderSetup { .. } => crate::views::setup_modal::MODAL_TITLE,
+            ActiveModal::SearchSetup { .. } => crate::views::search_setup_modal::MODAL_TITLE,
             ActiveModal::ResetSettingsConfirm { .. } => "Reset setting?",
             ActiveModal::RememberNoteReview { .. } => "Memory Note",
             ActiveModal::UsageInfo { .. } => "Usage",

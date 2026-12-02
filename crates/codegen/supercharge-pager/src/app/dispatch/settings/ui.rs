@@ -271,6 +271,21 @@ pub(in crate::app::dispatch) fn dispatch_open_image_setup(app: &mut AppView) -> 
     dispatch_open_setup_kind(app, crate::views::setup_modal::SetupKind::Image)
 }
 
+/// `/search_setup`: web-search provider keys and domain policy.
+pub(in crate::app::dispatch) fn dispatch_open_search_setup(app: &mut AppView) -> Vec<Effect> {
+    use crate::views::modal::ActiveModal;
+    if let Some(agent) = crate::app::dispatch::ctx::get_active_agent_mut(app) {
+        if matches!(agent.active_modal, Some(ActiveModal::SearchSetup { .. })) {
+            agent.active_modal = None;
+        } else {
+            agent.active_modal = Some(ActiveModal::SearchSetup {
+                state: Box::new(crate::views::search_setup_modal::SearchSetupState::from_saved()),
+            });
+        }
+    }
+    vec![]
+}
+
 pub(in crate::app::dispatch) fn dispatch_open_live_model_picker(app: &mut AppView) -> Vec<Effect> {
     dispatch_open_live_model_picker_inner(app, None)
 }

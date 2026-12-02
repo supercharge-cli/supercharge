@@ -45,6 +45,7 @@ pub mod queue_pane;
 pub mod rewind;
 pub(crate) mod scheduled_next;
 pub mod scroll_debug_hud;
+pub mod search_setup_modal;
 pub mod session_picker;
 pub mod session_picker_surface;
 pub mod session_title;

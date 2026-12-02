@@ -231,6 +231,14 @@ Open the extensions modal on the Marketplace tab to browse and install plugins.
 
 Open the extensions modal on the Skills tab to view installed skills.
 
+### `/search_setup`
+
+Open the **web search** wizard: pick Exa, Linkup, or both, enter API keys, and optionally set a domain allowlist or blocklist (max 5 domains, one list). Saved under `[toolset.web_search]` in `~/.supercharge/config.toml`; keys can also come from `EXA_API_KEY` / `LINKUP_API_KEY` (environment wins). Without a provider key, `web_search` falls back to the model backend's built-in search. Aliases: `/web-search-setup`, `/searchsetup`.
+
+```
+/search_setup
+```
+
 ---
 
 ## Media Generation

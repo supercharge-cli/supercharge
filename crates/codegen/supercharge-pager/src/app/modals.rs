@@ -12,7 +12,8 @@ use ratatui::widgets::Widget;
 
 use super::actions::Action;
 use super::agent_view::{
-    AgentView, active_contexts_for_pane, apply_settings_outcome, apply_setup_outcome,
+    AgentView, active_contexts_for_pane, apply_search_setup_outcome, apply_settings_outcome,
+    apply_setup_outcome,
 };
 use super::app_view::InputOutcome;
 
@@ -407,6 +408,11 @@ impl AgentView {
             return apply_setup_outcome(self, out);
         }
 
+        if let ActiveModal::SearchSetup { state } = modal {
+            let out = crate::views::search_setup_modal::handle_search_setup_key(state, key);
+            return apply_search_setup_outcome(self, out);
+        }
+
         // Settings: route through ModalWindow chrome, then delegate.
         if let ActiveModal::Settings { state } = modal {
             // Sub-mode short-circuit: FilterFocused, PickingEnum, PickingGroup, and EditingValue handle their own Esc and keystrokes
@@ -498,6 +504,7 @@ impl AgentView {
             | ActiveModal::MemoryBrowser { .. }
             | ActiveModal::Settings { .. }
             | ActiveModal::ProviderSetup { .. }
+            | ActiveModal::SearchSetup { .. }
             | ActiveModal::UsageInfo { .. }
             | ActiveModal::ResetSettingsConfirm { .. }
             | ActiveModal::RememberNoteReview { .. } => unreachable!(),
@@ -554,6 +561,15 @@ impl AgentView {
         };
         if let Some(outcome) = setup_outcome {
             return apply_setup_outcome(self, outcome);
+        }
+        let search_setup_outcome = match self.active_modal.as_mut() {
+            Some(ActiveModal::SearchSetup { state }) => Some(
+                crate::views::search_setup_modal::handle_search_setup_paste(state, text),
+            ),
+            _ => None,
+        };
+        if let Some(outcome) = search_setup_outcome {
+            return apply_search_setup_outcome(self, outcome);
         }
         if self.active_modal.is_some() {
             InputOutcome::Changed
@@ -2386,6 +2402,8 @@ impl AgentView {
                 crate::views::memory_modal::render_memory_modal(buf, area, mem_state, compact);
             } else if let modal::ActiveModal::ProviderSetup { state } = active_modal {
                 crate::views::setup_modal::render_setup_modal(buf, area, state);
+            } else if let modal::ActiveModal::SearchSetup { state } = active_modal {
+                crate::views::search_setup_modal::render_search_setup_modal(buf, area, state);
             } else if let modal::ActiveModal::Settings {
                 state: settings_state,
             } = active_modal

@@ -27,6 +27,7 @@ pub mod relay;
 pub mod remote_config;
 pub(crate) mod restore_code;
 pub mod roster;
+pub mod search_setup;
 pub mod server;
 pub mod session_config;
 pub(crate) mod session_metrics;

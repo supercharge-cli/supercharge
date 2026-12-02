@@ -1992,6 +1992,41 @@ pub(super) fn apply_setup_outcome(
         SetupOutcome::Unchanged => InputOutcome::Unchanged,
     }
 }
+
+/// `/search_setup` outcomes. The write is a single small TOML edit, so it runs inline instead of
+/// through the effect pipeline; a failure keeps the modal open with the message on the form.
+pub(super) fn apply_search_setup_outcome(
+    agent: &mut AgentView,
+    outcome: crate::views::search_setup_modal::SearchSetupOutcome,
+) -> InputOutcome {
+    use crate::views::search_setup_modal::SearchSetupOutcome;
+    match outcome {
+        SearchSetupOutcome::Changed => InputOutcome::Changed,
+        SearchSetupOutcome::Unchanged => InputOutcome::Unchanged,
+        SearchSetupOutcome::Close => {
+            agent.active_modal = None;
+            InputOutcome::Changed
+        }
+        SearchSetupOutcome::Save { setup } => {
+            match supercharge_shell::agent::search_setup::persist_web_search_setup(&setup) {
+                Ok(()) => {
+                    let summary = setup.summary();
+                    agent.active_modal = None;
+                    agent.show_toast(&summary);
+                    InputOutcome::Changed
+                }
+                Err(error) => {
+                    if let Some(crate::views::modal::ActiveModal::SearchSetup { state }) =
+                        agent.active_modal.as_mut()
+                    {
+                        state.error = Some(error.to_string());
+                    }
+                    InputOutcome::Changed
+                }
+            }
+        }
+    }
+}
 /// Whether this key event represents `#` (hash).
 /// Most terminals report `KeyCode::Char('#')` directly. Under the Kitty keyboard protocol the terminal sends the base key `3` with SHIFT modifier instead of the produced character (crossterm#968).
 fn is_hash_key(key: &KeyEvent) -> bool {

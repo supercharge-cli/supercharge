@@ -224,7 +224,12 @@ allow_local = false                            # true = allow localhost / 127.0.
 allowed_domains = ["docs.x.ai", "arxiv.org"]
 # ...or block these domains instead (leave allowed_domains unset):
 # excluded_domains = ["reddit.com", "pinterest.com"]
+# Provider keys for the client-side web_search tool (env EXA_API_KEY / LINKUP_API_KEY win):
+# exa_api_key = "..."
+# linkup_api_key = "..."
 ```
+
+`/search_setup` writes this section for you (provider keys and the domain policy); see [Slash commands](04-slash-commands.md#search_setup).
 
 `allow_local` is off by default (SSRF fail-closed). Turn it on (or set `SUPERCHARGE_WEB_FETCH_ALLOW_LOCAL=1`) and `web_fetch` may reach **explicit** loopback hosts only — private, link-local, and cloud-metadata ranges stay blocked. Resolution: TOML > env > default off.
 

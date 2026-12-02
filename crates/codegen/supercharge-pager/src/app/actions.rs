@@ -601,6 +601,8 @@ pub enum Action {
     OpenFormatPicker,
     /// Open the image-generation provider wizard (`/isetup`).
     OpenImageSetup,
+    /// Open the web-search provider wizard (`/search_setup`).
+    OpenSearchSetup,
     /// Live-fetch `/models` with the saved `/setup` URL + key and pick a model.
     OpenLiveModelPicker,
     /// Same as [`Self::OpenLiveModelPicker`], but the typed id is not in the

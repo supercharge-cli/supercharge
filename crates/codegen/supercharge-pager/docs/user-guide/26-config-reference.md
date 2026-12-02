@@ -593,8 +593,10 @@ User-level configuration lives in `$SUPERCHARGE_HOME/config.toml` (default `~/.s
 | `toolset.file_toolset` | `standard / hashline` | `yes` | `user` | File edit tool scheme. |
 | `toolset.web_fetch.allowed_domains` | `string[]` | `yes` | `user` | Domain allowlist override for web_fetch. |
 | `toolset.web_fetch.proxy_endpoint` | `string` | `yes` | `user` | Egress proxy URL for web_fetch. Also SUPERCHARGE_WEB_FETCH_PROXY. |
-| `toolset.web_search.allowed_domains` | `string[]` | `yes` | `user` | Domain allowlist for client web_search. Overlay-allowlisted. |
-| `toolset.web_search.excluded_domains` | `string[]` | `yes` | `user` | Domain denylist for client web_search. Overlay-allowlisted. |
+| `toolset.web_search.allowed_domains` | `string[]` | `yes` | `user` | Domain allowlist for client web_search (max 5, mutually exclusive with excluded_domains). Overlay-allowlisted. |
+| `toolset.web_search.excluded_domains` | `string[]` | `yes` | `user` | Domain denylist for client web_search (max 5, mutually exclusive with allowed_domains). Overlay-allowlisted. |
+| `toolset.web_search.exa_api_key` | `string` | `yes` | `user` | Exa API key for the client web_search tool; also `EXA_API_KEY` (wins). Written by `/search_setup`. |
+| `toolset.web_search.linkup_api_key` | `string` | `yes` | `user` | Linkup API key used as web_search fallback after Exa; also `LINKUP_API_KEY` (wins). Written by `/search_setup`. |
 
 ### `ui`
 

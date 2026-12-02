@@ -64,6 +64,7 @@ pub mod retry;
 pub mod rewind;
 pub mod screen_mode_switch;
 pub mod scroll_debug;
+pub mod search_setup;
 pub mod session_info;
 pub mod settings_cmd;
 pub mod setup;
@@ -169,6 +170,7 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(feedback::FeedbackCommand),
         Arc::new(donate::DonateCommand),
         Arc::new(isetup::ISetupCommand),
+        Arc::new(search_setup::SearchSetupCommand),
         Arc::new(imodels::IModelsCommand),
         Arc::new(privacy::PrivacyCommand),
         Arc::new(codecov::CodecovCommand),
