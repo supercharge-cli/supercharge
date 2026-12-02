@@ -1584,6 +1584,19 @@ fn apply_provider_setup_to_document(
         } else {
             provider.insert("api_key", toml_edit::value(api_key));
         }
+        // Mistral bills a request to the console's Vibe plan only when it carries this
+        // label; without it a subscription key falls back to the pay-per-use API budget.
+        if provider_id == "mistral-auth" {
+            let body = child_table_mut(provider, "extra_body", "model_providers.setup.extra_body")?;
+            let metadata = child_table_mut(
+                body,
+                "metadata",
+                "model_providers.setup.extra_body.metadata",
+            )?;
+            metadata.insert("call_source", toml_edit::value("vibe_code"));
+        } else {
+            provider.remove("extra_body");
+        }
     }
 
     let models = document_table_mut(document, "model")?;
@@ -4989,5 +5002,40 @@ mod provider_http_error_tests {
             provider_http_error(401, r#"{"error":{"code":"sk-abcdef1234567890"}}"#, ""),
             "provider returned HTTP 401 (unauthorized)"
         );
+    }
+
+    /// Mistral bills a request to the console's Vibe plan only when the body carries
+    /// `metadata.call_source`; every other provider must not inherit that table.
+    #[test]
+    fn setup_writes_vibe_call_source_only_for_mistral_auth() {
+        for (provider_id, expected) in [
+            ("mistral-auth", true),
+            ("mistral", false),
+            ("openai", false),
+        ] {
+            let mut document = toml_edit::DocumentMut::new();
+            super::apply_provider_setup_to_document(
+                &mut document,
+                "https://api.mistral.ai/v1",
+                "sk-test",
+                "mistral-vibe-cli-latest",
+                "Mistral",
+                super::SetupWireFormat::Openai,
+                provider_id,
+            )
+            .unwrap();
+            let asked = document
+                .get("model_providers")
+                .and_then(|m| m.get("setup"))
+                .and_then(|p| p.get("extra_body"))
+                .and_then(|b| b.get("metadata"))
+                .and_then(|m| m.get("call_source"))
+                .and_then(|v| v.as_str());
+            assert_eq!(
+                asked,
+                expected.then_some("vibe_code"),
+                "{provider_id}: {document}"
+            );
+        }
     }
 }

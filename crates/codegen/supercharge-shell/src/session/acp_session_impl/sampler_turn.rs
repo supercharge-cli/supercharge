@@ -727,6 +727,7 @@ impl SessionActor {
             &cfg.base_url,
         );
         let request_compression = crate::util::config::request_compression_for_url(&cfg.base_url);
+        let extra_body = self.models_manager.model_extra_body(&cfg.model);
         SamplingConfig {
             api_key,
             base_url: cfg.base_url,
@@ -739,6 +740,7 @@ impl SessionActor {
             auth_scheme,
             request_compression,
             extra_headers,
+            extra_body,
             conversation_group_id: cfg.conversation_group_id,
             extra_response_includes,
             query_params: cfg.query_params.clone(),

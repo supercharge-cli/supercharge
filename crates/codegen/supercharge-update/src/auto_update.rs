@@ -1824,7 +1824,7 @@ fn relative_symlink_target(target: &std::path::Path, link: &std::path::Path) -> 
     target.to_path_buf()
 }
 
-struct PendingManagedSwap {
+pub(crate) struct PendingManagedSwap {
     link_path: std::path::PathBuf,
     captured: Vec<LinkRollback>,
 }

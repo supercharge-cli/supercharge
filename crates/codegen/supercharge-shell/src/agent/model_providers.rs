@@ -13,6 +13,8 @@ pub struct ModelProviderConfig {
     pub api_key: Option<String>,
     pub api_backend: Option<ApiBackend>,
     pub extra_headers: IndexMap<String, String>,
+    /// Top-level request-body fields merged over the generated Chat Completions body; inherited by models.
+    pub extra_body: IndexMap<String, serde_json::Value>,
     /// Query parameters folded into every request URL; inherited by models.
     pub query_params: IndexMap<String, String>,
     /// Header name to environment variable; inherited by models, resolved at client build.
@@ -181,6 +183,7 @@ impl ConfigModelOverride {
             api_key,
             api_backend,
             extra_headers,
+            extra_body,
             query_params,
             env_http_headers,
             auth_provider,
@@ -201,6 +204,9 @@ impl ConfigModelOverride {
         // Inherited wholesale only when the model sets none of its own.
         if merged.extra_headers.is_empty() {
             merged.extra_headers = extra_headers.clone();
+        }
+        if merged.extra_body.is_empty() {
+            merged.extra_body = extra_body.clone();
         }
         if merged.query_params.is_empty() {
             merged.query_params = query_params.clone();
@@ -272,6 +278,56 @@ mod tests {
             None,
             "the session token must not leak to the provider's custom endpoint"
         );
+    }
+
+    /// The Vibe billing label written on a provider reaches the wire-level sampler config.
+    #[test]
+    fn model_inherits_provider_extra_body_and_can_override_it() {
+        let raw_config: toml::Value = toml::from_str(
+            r#"
+            [model_providers.gateway]
+            base_url = "https://gateway.example/v1"
+            api_key = "sk-test"
+
+            [model_providers.gateway.extra_body.metadata]
+            call_source = "vibe_code"
+
+            [model.inherits]
+            model = "m"
+            model_provider = "gateway"
+
+            [model.overrides]
+            model = "m"
+            model_provider = "gateway"
+
+            [model.overrides.extra_body.metadata]
+            call_source = "other"
+            "#,
+        )
+        .unwrap();
+
+        let cfg = Config::new_from_toml_cfg(&raw_config).expect("config should parse");
+        let resolved = resolve_model_list(&cfg, None);
+        for (key, expected) in [("inherits", "vibe_code"), ("overrides", "other")] {
+            let model = resolved.get(key).expect("model should exist");
+            let sampling = crate::agent::config::sampling_config_for_model(
+                model,
+                resolve_credentials(model, None),
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(
+                sampling
+                    .extra_body
+                    .get("metadata")
+                    .and_then(|m| m.get("call_source"))
+                    .and_then(|v| v.as_str()),
+                Some(expected),
+                "{key}"
+            );
+        }
     }
 
     #[test]

@@ -206,6 +206,7 @@ impl ShellToolsetConfig {
             auth_scheme: Default::default(),
             request_compression: Default::default(),
             extra_headers: indexmap::IndexMap::new(),
+            extra_body: indexmap::IndexMap::new(),
             extra_response_includes: Vec::new(),
             query_params: indexmap::IndexMap::new(),
             env_http_headers: indexmap::IndexMap::new(),

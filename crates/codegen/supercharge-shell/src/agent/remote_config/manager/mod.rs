@@ -556,6 +556,26 @@ impl ModelsManager {
             .unwrap_or(false)
     }
 
+    /// Extra Chat Completions body fields for a model, whether `model_id` is its catalog key or a wire slug.
+    /// Re-derived from the catalog so a config rebuilt from a session's `SamplingConfig` keeps them.
+    pub(crate) fn model_extra_body(
+        &self,
+        model_id: &str,
+    ) -> indexmap::IndexMap<String, serde_json::Value> {
+        let catalog = self.inner.catalog.read();
+        catalog
+            .models
+            .get(model_id)
+            .or_else(|| {
+                catalog
+                    .models
+                    .values()
+                    .find(|entry| entry.info().has_model_id(model_id))
+            })
+            .map(|entry| entry.info().extra_body.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn model_compactions_remaining(
         &self,
         model_id: &str,

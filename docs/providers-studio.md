@@ -318,12 +318,14 @@ Source: `agent/nous_oauth.rs`.
 ### Mistral: browser sign-in (PKCE S256)
 
 Source: `agent/mistral_browser_sign_in.rs`. Not an OAuth client: the console issues a normal
-API key.
+API key. This is the sign-in Mistral's own CLI uses by default (its OIDC variant sits behind a
+`VIBE_CLI_OIDC_ENABLED` rollout flag and is not the shipped default).
 
 1. The CLI makes a PKCE verifier (48 random bytes, base64url) and S256 challenge
    (`agent/mistral_browser_sign_in.rs:146`).
-2. `POST https://console.mistral.ai/api/<sign-in path>` with `{ code_challenge, code_challenge_method: "S256" }`
+2. `POST https://console.mistral.ai/api/vibe/sign-in` with `{ code_challenge, code_challenge_method: "S256" }`
    → `process_id`, `sign_in_url`, `poll_url`, `expires_at` (`agent/mistral_browser_sign_in.rs:276`).
+   `sign_in_url` is `https://console.mistral.ai/codestral/cli/authenticate?process_id=…`.
    Both URLs must stay on `console.mistral.ai` or the sign-in stops.
 3. `auth_start` returns `url` = `sign_in_url` (no user code); the user approves in the browser.
 4. The CLI polls `GET poll_url` every 3 s: `pending`, `completed` (+ `exchange_token`), `expired`,

@@ -588,9 +588,24 @@ api_key = "sk-openai"
         let selection = selection_from_config(&config).unwrap();
         let transport = MapTransport {
             calls: Mutex::new(Vec::new()),
-            replies: Mutex::new(vec![ok(serde_json::json!({}))]),
+            replies: Mutex::new(vec![
+                ok(serde_json::json!({})),
+                ok(serde_json::json!({})),
+                ok(serde_json::json!({})),
+            ]),
         };
         let text = render_credits(&selection, &transport);
-        assert!(text.contains("sk-long-key-abc123"), "transport receives the key");
+        assert!(
+            !text.contains("sk-long-key-abc123"),
+            "the key must stay masked"
+        );
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, bearer)| bearer == "sk-long-key-abc123"),
+            "transport receives the key"
+        );
     }
 }

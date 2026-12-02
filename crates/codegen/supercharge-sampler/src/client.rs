@@ -490,6 +490,7 @@ struct ClientDefaults {
     stream_tool_calls: bool,
     reasoning_summary: Option<supercharge_sampling_types::ReasoningSummary>,
     extra_response_includes: Vec<String>,
+    extra_body: IndexMap<String, serde_json::Value>,
     doom_loop_recovery: Option<supercharge_sampling_types::DoomLoopRecoveryPolicy>,
 }
 
@@ -811,6 +812,7 @@ impl SamplingClient {
             stream_tool_calls: config.stream_tool_calls,
             reasoning_summary: config.reasoning_summary,
             extra_response_includes: config.extra_response_includes,
+            extra_body: config.extra_body,
             doom_loop_recovery: config.doom_loop_recovery,
         };
 
@@ -1192,6 +1194,11 @@ impl SamplingClient {
         payload: &T,
     ) -> Result<serde_json::Value> {
         let mut body = serde_json::to_value(payload).map_err(SamplingError::Serialization)?;
+        if let Some(object) = body.as_object_mut() {
+            for (key, value) in &self.defaults.extra_body {
+                object.insert(key.clone(), value.clone());
+            }
+        }
         if body.get("reasoning_effort").is_some() {
             let model = body
                 .get("model")
@@ -2780,6 +2787,24 @@ mod tests {
             context_window: 8192,
             ..Default::default()
         }
+    }
+
+    /// Provider-declared body fields (Mistral's `metadata.call_source`) ride on every chat body.
+    #[tokio::test]
+    async fn chat_body_carries_extra_body_fields() {
+        let client = SamplingClient::new(SamplerConfig {
+            extra_body: indexmap::IndexMap::from([(
+                "metadata".to_owned(),
+                serde_json::json!({"call_source": "vibe_code"}),
+            )]),
+            ..minimal_config()
+        })
+        .unwrap();
+        let body = client
+            .reshape_chat_payload(&serde_json::json!({"model": "test-model", "stream": true}))
+            .unwrap();
+        assert_eq!(body["metadata"]["call_source"], "vibe_code");
+        assert_eq!(body["model"], "test-model");
     }
 
     /// The serialized StreamingChatRequest flattens all ChatCompletionRequest fields at top level.

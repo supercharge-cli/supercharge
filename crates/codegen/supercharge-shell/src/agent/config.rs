@@ -3836,6 +3836,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 api_key: None,
                 env_key: None,
                 extra_headers: IndexMap::new(),
+                extra_body: IndexMap::new(),
                 use_concise: false,
                 hidden: m.hidden,
                 supported_in_api: m.supported_in_api,
@@ -3912,6 +3913,10 @@ pub struct ModelEntryConfig {
     /// Example: { "x-anthropic-api-key" = "sk-ant-..." }
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub extra_headers: IndexMap<String, String>,
+    /// Top-level Chat Completions body fields merged over the generated body.
+    /// Example: `[model.<id>.extra_body.metadata] call_source = "vibe_code"`
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra_body: IndexMap<String, serde_json::Value>,
     /// The total context window size in tokens for this model.
     /// Used for auto-compact threshold calculations.
     /// Required: BYOK users must explicitly set this in config.toml.
@@ -4009,6 +4014,7 @@ impl Default for ModelEntryConfig {
             reasoning_efforts: Vec::new(),
             variants: Vec::new(),
             extra_headers: IndexMap::new(),
+            extra_body: IndexMap::new(),
             context_window: NonZeroU64::MIN,
             context_windows: Vec::new(),
             auto_compact_threshold_percent: None,
@@ -4069,6 +4075,9 @@ pub struct ConfigModelOverride {
     pub api_backend: Option<ApiBackend>,
     #[serde(default)]
     pub extra_headers: IndexMap<String, String>,
+    /// Top-level request-body fields merged over the generated Chat Completions body.
+    #[serde(default)]
+    pub extra_body: IndexMap<String, serde_json::Value>,
     #[serde(default)]
     pub query_params: IndexMap<String, String>,
     #[serde(default)]
@@ -4153,6 +4162,9 @@ impl ConfigModelOverride {
         }
         if !self.extra_headers.is_empty() {
             entry.info.extra_headers = self.extra_headers.clone();
+        }
+        if !self.extra_body.is_empty() {
+            entry.info.extra_body = self.extra_body.clone();
         }
         if !self.query_params.is_empty() {
             entry.info.query_params = self.query_params.clone();
@@ -4291,6 +4303,9 @@ pub struct ModelInfo {
     pub api_backend: ApiBackend,
     pub auth_scheme: AuthScheme,
     pub extra_headers: IndexMap<String, String>,
+    /// Top-level request-body fields merged over the generated Chat Completions body.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra_body: IndexMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub query_params: IndexMap<String, String>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -4384,6 +4399,7 @@ impl ModelInfo {
             api_backend: ApiBackend::default(),
             auth_scheme: Default::default(),
             extra_headers: IndexMap::new(),
+            extra_body: IndexMap::new(),
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),
@@ -4428,6 +4444,7 @@ impl ModelInfo {
             api_backend: entry.api_backend.clone(),
             auth_scheme: entry.auth_scheme.unwrap_or_default(),
             extra_headers: entry.extra_headers.clone(),
+            extra_body: entry.extra_body.clone(),
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: entry.context_window,
@@ -5126,6 +5143,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 api_backend: ApiBackend::Responses,
                 auth_scheme: Default::default(),
                 extra_headers: IndexMap::new(),
+                extra_body: IndexMap::new(),
                 query_params: IndexMap::new(),
                 env_http_headers: IndexMap::new(),
                 context_window: NonZeroU64::new(200_000).unwrap(),
@@ -5289,6 +5307,7 @@ pub(crate) fn sampling_config_for_model(
         request_compression,
         extra_headers,
         extra_response_includes,
+        extra_body: info.extra_body.clone(),
         query_params: info.query_params.clone(),
         env_http_headers: info.env_http_headers.clone(),
         context_window: info.context_window.get(),
@@ -5359,6 +5378,7 @@ fn resolve_hidden_default_web_search_sampling_config(
             api_backend: ApiBackend::Responses,
             auth_scheme: Default::default(),
             extra_headers: IndexMap::new(),
+            extra_body: IndexMap::new(),
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: NonZeroU64::new(200_000).unwrap(),

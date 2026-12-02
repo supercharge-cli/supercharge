@@ -56,6 +56,10 @@ pub struct SamplerConfig {
     /// Additional Responses API `include` values not represented by the typed client.
     #[serde(default)]
     pub extra_response_includes: Vec<String>,
+    /// Top-level Chat Completions body fields merged over the generated body (e.g. the
+    /// `metadata.call_source` label Mistral reads to bill a request against a Vibe plan).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub extra_body: IndexMap<String, serde_json::Value>,
     /// Query parameters folded into every request URL (percent-encoded).
     #[serde(default)]
     pub query_params: IndexMap<String, String>,
@@ -140,6 +144,7 @@ impl Default for SamplerConfig {
             request_compression: RequestCompression::default(),
             extra_headers: IndexMap::new(),
             extra_response_includes: Vec::new(),
+            extra_body: IndexMap::new(),
             query_params: IndexMap::new(),
             env_http_headers: IndexMap::new(),
             context_window: 0,

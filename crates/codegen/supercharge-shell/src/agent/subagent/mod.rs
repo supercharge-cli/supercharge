@@ -785,6 +785,7 @@ async fn read_parent_sampling_config(
                     &inherited_base_url,
                 ),
                 extra_headers,
+                extra_body: ctx.models_manager.model_extra_body(&cfg.model),
                 extra_response_includes,
                 conversation_group_id: cfg.conversation_group_id,
                 query_params: cfg.query_params.clone(),
