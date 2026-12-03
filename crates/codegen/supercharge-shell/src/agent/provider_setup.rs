@@ -1206,14 +1206,18 @@ fn parse_mistral_model_catalog(body: &Value) -> Option<Vec<ProviderModel>> {
             continue;
         }
         let function_calling = obj
-            .pointer("/capabilities/function_calling")
+            .get("capabilities")
+            .and_then(Value::as_object)
+            .and_then(|caps| caps.get("function_calling"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if !function_calling {
             continue;
         }
         let supports_thinking = obj
-            .pointer("/parameters/reasoning")
+            .get("parameters")
+            .and_then(Value::as_object)
+            .and_then(|params| params.get("reasoning"))
             .and_then(Value::as_array)
             .is_some_and(|levels| {
                 levels.iter().any(|level| {
