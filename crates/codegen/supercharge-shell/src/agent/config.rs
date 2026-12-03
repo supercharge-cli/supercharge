@@ -5294,6 +5294,19 @@ pub(crate) fn sampling_config_for_model(
     );
     let request_compression =
         crate::util::config::request_compression_for_url(&credentials.base_url);
+    let mut extra_body = info.extra_body.clone();
+    // Mistral bills api.mistral.ai to the Vibe plan only when the chat body
+    // carries this label. Auth, the pasted Vibe key, and OIDC all need it.
+    if credentials.base_url.trim_end_matches('/').starts_with("https://api.mistral.ai") {
+        let metadata = extra_body
+            .entry("metadata".to_owned())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(object) = metadata.as_object_mut() {
+            object
+                .entry("call_source")
+                .or_insert_with(|| serde_json::json!("vibe_code"));
+        }
+    }
     SamplerConfig {
         api_key: credentials.api_key,
         model: model_name,
@@ -5307,7 +5320,7 @@ pub(crate) fn sampling_config_for_model(
         request_compression,
         extra_headers,
         extra_response_includes,
-        extra_body: info.extra_body.clone(),
+        extra_body,
         query_params: info.query_params.clone(),
         env_http_headers: info.env_http_headers.clone(),
         context_window: info.context_window.get(),

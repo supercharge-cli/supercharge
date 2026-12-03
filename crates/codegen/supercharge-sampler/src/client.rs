@@ -634,6 +634,21 @@ struct SentRequest {
     sent_bearer: Option<String>,
 }
 
+/// Whether an out-of-band bearer replaces the header captured when the client was built.
+///
+/// Refreshed JWTs replace a previous JWT. The OIDC marker is not a credential, so a live
+/// token replaces it. A pasted provider key is left as it was sent.
+fn dynamic_bearer_replaces(current: Option<&str>, fresh: &str) -> bool {
+    let Some(current) = current else {
+        return true;
+    };
+    let token = current.strip_prefix("Bearer ").unwrap_or(current);
+    if token.is_empty() || token == "supercharge-cli-oidc" || token == fresh {
+        return true;
+    }
+    token.starts_with("eyJ")
+}
+
 /// The one way a 401 becomes a `SamplingError::Auth` with a wire-derived credential classification: from the fragment its [`SentRequest`] captured.
 fn auth_rejected(message: String, sent_bearer: Option<&str>) -> SamplingError {
     SamplingError::Auth {
@@ -899,9 +914,15 @@ impl SamplingClient {
         }
         if self.bearer_resolver.is_none()
             && let Some(fresh) = crate::dynamic_credentials::bearer_for(&self.base_url)
+            && dynamic_bearer_replaces(
+                headers
+                    .get(AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok()),
+                &fresh,
+            )
         {
-            // A token refreshed out of band (e.g. an OAuth login saved after startup) wins
-            // over the key captured when this client was built.
+            // A refreshed JWT wins over the JWT captured at startup. A pasted API key
+            // (Mistral `mstrl_…`) stays; the OIDC source must not replace it.
             match self.defaults.auth_scheme {
                 AuthScheme::XApiKey => {
                     if let Ok(v) = HeaderValue::from_str(&fresh) {
@@ -3859,6 +3880,19 @@ mod tests {
             .and_then(|v| v.to_str().ok());
         assert_eq!(api_key, Some("fresh-anthropic"));
         assert!(request.headers().get(AUTHORIZATION).is_none());
+    }
+
+    #[test]
+    fn pasted_api_key_is_not_replaced_by_a_dynamic_jwt() {
+        assert!(!dynamic_bearer_replaces(
+            Some("Bearer mstrl_example"),
+            "eyJ.oidc.token"
+        ));
+        assert!(dynamic_bearer_replaces(
+            Some("Bearer supercharge-cli-oidc"),
+            "eyJ.oidc.token"
+        ));
+        assert!(dynamic_bearer_replaces(Some("Bearer eyJ.old"), "eyJ.new"));
     }
 
     /// The callback receives the `post()`-captured fragment only; the full bearer never crosses the crate boundary.

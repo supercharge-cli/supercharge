@@ -366,12 +366,8 @@ impl SetupModalState {
                 self.generation = next_generation();
                 self.models_from_api = false;
                 self.live_refreshing = true;
-                // Keep any seeded catalog visible while the live list loads.
-                if self.models.is_empty() {
-                    self.step = SetupStep::Fetching;
-                } else {
-                    self.step = SetupStep::PickModel;
-                }
+                self.models.clear();
+                self.step = SetupStep::Fetching;
                 Some(SetupOutcome::Fetch {
                     base_url,
                     api_key: self.api_key.text().trim().to_owned(),
@@ -397,10 +393,11 @@ impl SetupModalState {
                 {
                     return false;
                 }
-                query.is_empty()
-                    || profile.id.contains(&query)
-                    || profile.name.to_ascii_lowercase().contains(&query)
-                    || profile.description.to_ascii_lowercase().contains(&query)
+                profile.id != "mistral-oidc"
+                    && (query.is_empty()
+                        || profile.id.contains(&query)
+                        || profile.name.to_ascii_lowercase().contains(&query)
+                        || profile.description.to_ascii_lowercase().contains(&query))
             })
             .map(ProviderRow::Builtin)
             .collect();
@@ -492,10 +489,8 @@ impl SetupModalState {
                     self.selected = 0;
                     self.step = SetupStep::PickModel;
                     let _ = message;
-                } else if self.picker_only && !self.models.is_empty() {
-                    // Live refresh failed: keep the seeded catalog so `/models` is never a dead end.
-                    self.step = SetupStep::PickModel;
                 } else {
+                    self.models.clear();
                     self.step = SetupStep::FetchError { message };
                 }
             }
@@ -820,7 +815,7 @@ pub fn handle_setup_key(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                     return SetupOutcome::Close;
                 }
                 if state.browser_return && state.provider_id == "mistral-auth" {
-                    state.step = SetupStep::PickProvider;
+                    state.step = SetupStep::MistralAuthChoice;
                     state.selected = 0;
                     return SetupOutcome::Changed;
                 }
@@ -880,7 +875,7 @@ pub fn handle_setup_key(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
         SetupStep::FetchError { .. } => {
             if matches!(key.code, KeyCode::Enter) {
                 if state.browser_return && state.provider_id == "mistral-auth" {
-                    state.step = SetupStep::PickProvider;
+                    state.step = SetupStep::MistralAuthChoice;
                     state.selected = 0;
                     return SetupOutcome::Changed;
                 }
@@ -1030,10 +1025,18 @@ fn handle_mistral_auth_choice(state: &mut SetupModalState, key: &KeyEvent) -> Se
                     generation: state.generation,
                 }
             } else {
-                state.browser_return = false;
+                // Vibe's own key page. The pasted key is a normal API key that
+                // bills the Vibe plan. Model listing stays on the Vibe catalog
+                // because the provider id is still mistral-auth.
+                state.browser_return = true;
+                state.browser_sign_in_url =
+                    "https://chat.mistral.ai/code/extensions?focus=key".to_owned();
+                state.api_key.set_text("");
+                state.api_key_prefilled = false;
+                state.api_key_owner = None;
                 state.selected = 0;
-                pick_format_or_api_key(state);
-                SetupOutcome::Changed
+                enter_api_key_step(state);
+                SetupOutcome::OpenMistralSignInUrl
             }
         }
         _ => SetupOutcome::Unchanged,
@@ -1102,23 +1105,41 @@ fn handle_pick_provider(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                 state.base_url.set_text(profile.base_url);
                 state.filter.reset();
                 state.selected = 0;
-                if profile.id == "mistral-auth" || profile.id == "mistral-oidc" {
+                if profile.id == "mistral-oidc" {
                     state.browser_return = false;
                     state.browser_sign_in_url.clear();
                     state.browser_status = "Starting browser sign-in…".into();
-                    // Browser auth mints its own key. Drop any prefilled paste
-                    // or previously saved key so it cannot be submitted here.
                     state.api_key.set_text("");
                     state.api_key_prefilled = false;
                     state.api_key_owner = None;
                     state.generation = next_generation();
-                    if profile.id == "mistral-oidc" {
-                        supercharge_shell::agent::mistral_oidc::claim_generation(state.generation);
-                    }
+                    supercharge_shell::agent::mistral_oidc::claim_generation(state.generation);
                     state.step = SetupStep::BrowserSignIn;
                     return SetupOutcome::StartMistralBrowser {
                         generation: state.generation,
                     };
+                }
+                if profile.id == "mistral" {
+                    state.browser_return = false;
+                    state.browser_sign_in_url =
+                        "https://chat.mistral.ai/code/extensions?focus=key".to_owned();
+                    state.api_key.set_text("");
+                    state.api_key_prefilled = false;
+                    state.api_key_owner = None;
+                    state.selected = 0;
+                    enter_api_key_step(state);
+                    return SetupOutcome::OpenMistralSignInUrl;
+                }
+                if profile.id == "mistral-auth" {
+                    state.browser_return = false;
+                    state.browser_sign_in_url.clear();
+                    state.browser_status.clear();
+                    state.api_key.set_text("");
+                    state.api_key_prefilled = false;
+                    state.api_key_owner = None;
+                    state.selected = 0;
+                    state.step = SetupStep::MistralAuthChoice;
+                    return SetupOutcome::Changed;
                 }
                 if profile.id == "nous" {
                     if let Ok(token) = supercharge_shell::agent::nous_oauth::resolve_access_token() {
@@ -1546,12 +1567,7 @@ pub fn render_setup_modal(buf: &mut Buffer, area: Rect, state: &mut SetupModalSt
             true,
         ),
         SetupStep::MistralAuthChoice => {
-            render_status(
-                buf,
-                inner,
-                &theme,
-                "Choose Mistral Auth or Mistral API Key from the provider list.",
-            );
+            render_mistral_auth_choice(buf, inner, &theme, state);
         }
         SetupStep::BrowserSignIn => {
             let url = if state.browser_sign_in_url.is_empty() {
@@ -1613,18 +1629,23 @@ pub fn render_setup_modal(buf: &mut Buffer, area: Rect, state: &mut SetupModalSt
             } else {
                 "*".repeat(state.api_key.text().chars().count())
             };
-            render_prompt(
-                buf,
-                inner,
-                &theme,
-                "API key (leave blank for local endpoints)",
-                &format!(
-                    "{} API  ·  Ctrl+R reveals the key",
-                    state.format.display_name()
-                ),
-                &display,
-                true,
-            );
+            let vibe_key = state.browser_sign_in_url.contains("chat.mistral.ai/code/extensions");
+            let title = if vibe_key {
+                "Paste the Vibe API key from the page that opened"
+            } else {
+                "API key (leave blank for local endpoints)"
+            };
+            let hint = if vibe_key {
+                "https://chat.mistral.ai/code/extensions?focus=key  ·  Ctrl+R reveals the key"
+            } else {
+                ""
+            };
+            let hint = if hint.is_empty() {
+                format!("{} API  ·  Ctrl+R reveals the key", state.format.display_name())
+            } else {
+                hint.to_owned()
+            };
+            render_prompt(buf, inner, &theme, title, &hint, &display, true);
         }
         SetupStep::Fetching => {
             render_status(buf, inner, &theme, "Fetching models from the provider…")
@@ -1922,6 +1943,46 @@ fn render_provider_list(buf: &mut Buffer, area: Rect, theme: &Theme, state: &Set
         };
         Line::from(Span::styled(truncated, style))
             .render(Rect::new(area.x, list_y + row as u16, area.width, 1), buf);
+    }
+}
+
+const MISTRAL_AUTH_CHOICES: [&str; 2] = [
+    "Web auth  ·  console.mistral.ai",
+    "Mistral API key  ·  chat.mistral.ai/code/extensions",
+];
+
+fn render_mistral_auth_choice(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    state: &SetupModalState,
+) {
+    if area.is_empty() {
+        return;
+    }
+    Line::from(Span::styled(
+        "Mistral Auth uses the Vibe plan",
+        Style::default().fg(theme.gray_dim),
+    ))
+    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+    for (index, label) in MISTRAL_AUTH_CHOICES.iter().enumerate() {
+        let row = index as u16 + 2;
+        if row >= area.height {
+            break;
+        }
+        let style = if index == state.selected {
+            Style::default()
+                .fg(theme.fuzzy_accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.text_primary)
+        };
+        let marker = if index == state.selected { "> " } else { "  " };
+        Line::from(Span::styled(
+            truncate_to_width(&format!("{marker}{label}"), area.width as usize),
+            style,
+        ))
+        .render(Rect::new(area.x, area.y + row, area.width, 1), buf);
     }
 }
 
@@ -2538,15 +2599,17 @@ mod tests {
 
 
     #[test]
-    fn picker_only_keeps_seed_when_live_fetch_fails() {
+    fn picker_only_does_not_keep_old_models_when_live_fetch_fails() {
         let mut state = SetupModalState::new();
         state.picker_only = true;
         state.models = vec![model("seeded")];
         state.step = SetupStep::PickModel;
         state.live_refreshing = true;
         state.apply_fetched_models(state.generation, Err("HTTP 401".to_owned()));
-        assert!(matches!(state.step, SetupStep::PickModel));
-        assert_eq!(state.models[0].id, "seeded");
+        assert!(
+            matches!(state.step, SetupStep::FetchError { ref message } if message == "HTTP 401")
+        );
+        assert!(state.models.is_empty());
         assert!(!state.live_refreshing);
     }
 
@@ -2730,11 +2793,14 @@ mod tests {
             .collect();
         assert!(names.contains(&"Mistral Auth"));
         assert!(names.contains(&"Mistral API Key"));
+        assert!(!names.contains(&"Mistral CLI"));
         select_provider(&mut state, "mistral");
         assert_eq!(state.provider_id, "mistral");
-        assert!(matches!(state.step, SetupStep::PickFormat));
-        handle_setup_key(&mut state, &enter());
         assert!(matches!(state.step, SetupStep::ApiKey));
+        assert_eq!(
+            state.browser_sign_in_url,
+            "https://chat.mistral.ai/code/extensions?focus=key"
+        );
         for ch in "pasted-key".chars() {
             handle_setup_key(&mut state, &char_key(ch));
         }
@@ -2752,8 +2818,10 @@ mod tests {
         let mut state = SetupModalState::new();
         select_provider(&mut state, "mistral-auth");
         assert_eq!(state.provider_id, "mistral-auth");
-        assert!(matches!(state.step, SetupStep::BrowserSignIn));
+        assert!(matches!(state.step, SetupStep::MistralAuthChoice));
         assert!(state.api_key.text().is_empty());
+        handle_setup_key(&mut state, &enter());
+        assert!(matches!(state.step, SetupStep::BrowserSignIn));
         handle_setup_key(
             &mut state,
             &KeyEvent {
@@ -2764,6 +2832,31 @@ mod tests {
             },
         );
         assert!(matches!(state.step, SetupStep::PickProvider));
+        select_provider(&mut state, "mistral-auth");
+        handle_setup_key(
+            &mut state,
+            &KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        );
+        match handle_setup_key(&mut state, &enter()) {
+            SetupOutcome::OpenMistralSignInUrl => {}
+            other => panic!("expected the Vibe key page, got {other:?}"),
+        }
+        assert!(matches!(state.step, SetupStep::ApiKey));
+        assert_eq!(
+            state.browser_sign_in_url,
+            "https://chat.mistral.ai/code/extensions?focus=key"
+        );
+        assert_eq!(state.provider_id, "mistral-auth");
+        handle_setup_key(
+            &mut state,
+            &KeyEvent {
+                code: KeyCode::Esc,
+                modifiers: KeyModifiers::NONE,
+                kind: KeyEventKind::Press,
+                state: KeyEventState::NONE,
+            },
+        );
+        assert!(matches!(state.step, SetupStep::MistralAuthChoice));
     }
 
     #[test]

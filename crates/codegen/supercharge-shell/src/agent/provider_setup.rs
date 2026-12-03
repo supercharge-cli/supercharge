@@ -315,7 +315,7 @@ const SETUP_PROVIDERS: &[SetupProviderProfile] = &[
     SetupProviderProfile {
         id: "mistral",
         name: "Mistral API Key",
-        description: "Manually supplied Mistral API key (Chat Completions)",
+        description: "Opens the Vibe key page, then you paste that key. Chat Completions at api.mistral.ai.",
         base_url: "https://api.mistral.ai/v1",
         default_model: "large-model-latest",
         format: SetupWireFormat::Openai,
@@ -694,7 +694,9 @@ pub fn fetch_setup_provider_catalog(
 }
 
 pub fn resolve_provider_models_list_url(base_url: &str, provider_id: Option<&str>) -> String {
-    if is_mistral_setup_provider(provider_id) {
+    // Mistral's own catalog, including when the saved provider id is `setup`.
+    // Every other host keeps its own list URL.
+    if is_mistral_setup_provider(provider_id) || is_mistral_api_base(base_url) {
         return mistral_model_catalog_url(base_url);
     }
     supercharge_sampler::opencode_inference::models_list_url_for(provider_id, base_url)
@@ -703,16 +705,23 @@ pub fn resolve_provider_models_list_url(base_url: &str, provider_id: Option<&str
 }
 
 fn is_mistral_setup_provider(provider_id: Option<&str>) -> bool {
-    matches!(
-        provider_id,
-        Some("mistral" | "mistral-auth" | "mistral-oidc")
-    )
+    // Console sign-in and the pasted Vibe key both use Vibe's catalog.
+    matches!(provider_id, Some("mistral" | "mistral-auth" | "mistral-oidc"))
 }
 
-/// Vibe's model picker: `{api}/model-catalog?surface=vibe-code`, with `/v1` removed.
+fn is_mistral_api_base(base_url: &str) -> bool {
+    base_url.contains("://api.mistral.ai")
+}
+
+/// Vibe's model picker. `api_base` already ends in `/v1`, and the catalog is
+/// `{api_base}/model-catalog?surface=vibe-code`.
 fn mistral_model_catalog_url(base_url: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
-    let base = base.strip_suffix("/v1").unwrap_or(base);
+    let base = if base.ends_with("/v1") {
+        base.to_owned()
+    } else {
+        format!("{base}/v1")
+    };
     format!("{base}/model-catalog?surface=vibe-code")
 }
 
@@ -1663,7 +1672,7 @@ fn apply_provider_setup_to_document(
         }
         // Mistral bills a request to the console's Vibe plan only when it carries this
         // label; without it a subscription key falls back to the pay-per-use API budget.
-        if provider_id == "mistral-auth" || provider_id == "mistral-oidc" {
+        if provider_id == "mistral" || provider_id == "mistral-auth" || provider_id == "mistral-oidc" {
             let body = child_table_mut(provider, "extra_body", "model_providers.setup.extra_body")?;
             let metadata = child_table_mut(
                 body,
@@ -2511,7 +2520,7 @@ mod effort_probe_tests {
     fn mistral_lists_the_vibe_model_catalog() {
         assert_eq!(
             resolve_provider_models_list_url("https://api.mistral.ai/v1", Some("mistral-auth")),
-            "https://api.mistral.ai/model-catalog?surface=vibe-code"
+            "https://api.mistral.ai/v1/model-catalog?surface=vibe-code"
         );
         let body = serde_json::json!({
             "models": [
@@ -5135,7 +5144,7 @@ mod provider_http_error_tests {
     fn setup_writes_vibe_call_source_only_for_mistral_auth() {
         for (provider_id, expected) in [
             ("mistral-auth", true),
-            ("mistral", false),
+            ("mistral", true),
             ("openai", false),
         ] {
             let mut document = toml_edit::DocumentMut::new();

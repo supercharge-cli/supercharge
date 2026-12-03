@@ -345,7 +345,6 @@ fn dispatch_open_live_model_picker_inner(
             }
         }
     };
-    let fallback_models = app.models.clone();
     let Some(agent) = app.agents.get_mut(&id) else {
         return effects;
     };
@@ -354,16 +353,16 @@ fn dispatch_open_live_model_picker_inner(
         return effects;
     }
     let mut state = SetupModalState::live_model_picker();
-    if let Some(current) = agent.session.models.current_model_id_str()
-        && let Some(details) =
-            supercharge_shell::agent::provider_setup::load_existing_provider_setup_for_model(current)
-    {
+    // Live list for the current model's own provider. Do not seed models saved
+    // by earlier setups; those are a different provider's catalog.
+    let details = agent
+        .session
+        .models
+        .current_model_id_str()
+        .and_then(supercharge_shell::agent::provider_setup::load_existing_provider_setup_for_model)
+        .or_else(supercharge_shell::agent::provider_setup::load_existing_provider_setup_details);
+    if let Some(details) = details {
         state.apply_provider_details(details);
-    }
-    if !agent.session.models.available.is_empty() {
-        state.seed_catalog_models(&agent.session.models);
-    } else {
-        state.seed_catalog_models(&fallback_models);
     }
     if let Some(model_id) = unknown_model_id {
         state.prefill_unknown_confirm(model_id);

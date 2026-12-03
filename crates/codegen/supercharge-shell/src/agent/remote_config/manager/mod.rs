@@ -572,7 +572,21 @@ impl ModelsManager {
                     .values()
                     .find(|entry| entry.info().has_model_id(model_id))
             })
-            .map(|entry| entry.info().extra_body.clone())
+            .map(|entry| {
+                let mut extra_body = entry.info().extra_body.clone();
+                let base = entry.info().base_url.trim_end_matches('/');
+                if base.starts_with("https://api.mistral.ai") {
+                    let metadata = extra_body
+                        .entry("metadata".to_owned())
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(object) = metadata.as_object_mut() {
+                        object
+                            .entry("call_source")
+                            .or_insert_with(|| serde_json::json!("vibe_code"));
+                    }
+                }
+                extra_body
+            })
             .unwrap_or_default()
     }
 
