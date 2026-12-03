@@ -66,6 +66,7 @@ pub(crate) fn interactive_kinds(provider_id: &str) -> &'static [AuthKind] {
     match provider_id {
         "nous" => &[AuthKind::Device],
         browser::MISTRAL_AUTH_PROVIDER_ID => &[AuthKind::Browser],
+        crate::agent::mistral_oidc::PROVIDER_ID => &[AuthKind::Browser],
         _ => &[],
     }
 }
@@ -100,6 +101,7 @@ pub(crate) fn signed_in(provider_id: &str, config: Option<&toml::Value>) -> Opti
                 .and_then(|c| ps::isolated_provider_api_key(c, provider_id))
                 .is_some(),
         ),
+        crate::agent::mistral_oidc::PROVIDER_ID => Some(crate::agent::mistral_oidc::signed_in()),
         _ => None,
     }
 }
@@ -522,11 +524,53 @@ fn browser_flow() -> Result<Flow, AuthError> {
     })
 }
 
+/// CLI OIDC: open the issuer, wait on the loopback callback, store the marker.
+fn oidc_browser_flow() -> Result<Flow, AuthError> {
+    use crate::agent::mistral_oidc as oidc;
+    let generation = uuid::Uuid::new_v4().as_u64_pair().0;
+    oidc::claim_generation(generation);
+    let url = oidc::begin_live(generation).map_err(|e| {
+        oidc::cancel_live(generation);
+        AuthError::Internal(e.to_string())
+    })?;
+    let _ = crate::agent::mistral_browser_sign_in::try_open_browser(&url);
+    let started = Started {
+        url,
+        user_code: None,
+        expires_in: 600,
+        interval: 2,
+    };
+    let wait: WaitFn = Box::new(move |cancel, _interval| {
+        match oidc::wait_live(generation, &cancel) {
+            Ok(()) => match oidc::persist_marker() {
+                Ok(()) => Finish::Done,
+                Err(e) => Finish::Error(e.to_string()),
+            },
+            Err(e) => {
+                let message = e.to_string();
+                if message.contains("denied") {
+                    Finish::Denied(message)
+                } else if message.contains("timed out") {
+                    Finish::Expired(message)
+                } else {
+                    Finish::Error(message)
+                }
+            }
+        }
+    });
+    Ok(Flow {
+        started,
+        wait,
+        on_cancel: Some(Box::new(move || oidc::cancel_live(generation))),
+    })
+}
+
 /// Start the provider's real flow for `kind`. Blocking (network); run off the async runtime.
 pub(crate) fn production_flow(provider_id: &str, kind: AuthKind) -> Result<Flow, AuthError> {
     match (provider_id, kind) {
         ("nous", AuthKind::Device) => device_flow(),
         (browser::MISTRAL_AUTH_PROVIDER_ID, AuthKind::Browser) => browser_flow(),
+        (crate::agent::mistral_oidc::PROVIDER_ID, AuthKind::Browser) => oidc_browser_flow(),
         _ => Err(AuthError::Invalid(format!(
             "provider `{provider_id}` does not support `{}` sign-in",
             kind.as_str()

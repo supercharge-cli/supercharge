@@ -308,6 +308,7 @@ pub(crate) fn status_json() -> Value {
         "oauth": {
             "nous": { "signedIn": nous_oauth::signed_in() },
             "mistral-auth": { "signedIn": auth::signed_in("mistral-auth", user_config().as_ref()) },
+            "mistral-oidc": { "signedIn": auth::signed_in("mistral-oidc", user_config().as_ref()) },
         },
         "authLogin": auth::current_view(),
         "deviceLoginPending": pending_device().lock().unwrap_or_else(|e| e.into_inner()).is_some(),

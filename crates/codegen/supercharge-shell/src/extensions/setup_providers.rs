@@ -433,6 +433,8 @@ pub(crate) fn persist_key_at(
 pub(crate) enum Removal {
     /// The device sign-in token file.
     DeviceSignIn,
+    /// Keyring session plus the `[provider_credentials.mistral-oidc]` marker slot.
+    Oidc,
     /// The `[provider_credentials.<id>]` slot (custom definition or stored key).
     Slot,
 }
@@ -448,6 +450,9 @@ pub(crate) fn removal_for(
     }
     if provider_id == "nous" {
         return Ok(Removal::DeviceSignIn);
+    }
+    if provider_id == crate::agent::mistral_oidc::PROVIDER_ID {
+        return Ok(Removal::Oidc);
     }
     let known_slot = config
         .and_then(|c| c.get(ps::PROVIDER_CREDENTIALS_TABLE)?.get(provider_id))
@@ -654,6 +659,11 @@ fn remove(path: &Path, p: &Value) -> Result<Value, acp::Error> {
     let provider_id = provider_id_param(p)?;
     let removed = match removal_for(read_config(path).as_ref(), provider_id)? {
         Removal::DeviceSignIn => crate::agent::nous_oauth::sign_out(),
+        Removal::Oidc => {
+            let signed_out = crate::agent::mistral_oidc::sign_out_blocking();
+            let slot = ps::remove_provider_credentials_at(path, provider_id).map_err(setup_err)?;
+            signed_out || slot
+        }
         Removal::Slot => {
             ps::remove_provider_credentials_at(path, provider_id).map_err(setup_err)?
         }

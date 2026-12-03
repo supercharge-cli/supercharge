@@ -887,6 +887,17 @@ impl SamplingClient {
             }
         }
         if self.bearer_resolver.is_none()
+            && crate::dynamic_credentials::bearer_for(&self.base_url).is_none()
+            && headers
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer supercharge-cli-oidc")
+        {
+            // The OIDC marker is not a credential. Leave the request unauthenticated
+            // until a live ID token is available.
+            headers.remove(AUTHORIZATION);
+        }
+        if self.bearer_resolver.is_none()
             && let Some(fresh) = crate::dynamic_credentials::bearer_for(&self.base_url)
         {
             // A token refreshed out of band (e.g. an OAuth login saved after startup) wins
@@ -901,6 +912,18 @@ impl SamplingClient {
                     if let Ok(v) = HeaderValue::from_str(&format!("Bearer {fresh}")) {
                         headers.insert(AUTHORIZATION, v);
                     }
+                }
+            }
+            // Tenant ids an identity token must carry, from the same source as the bearer.
+            for (key, value) in crate::dynamic_credentials::headers_for(&self.base_url) {
+                if key.eq_ignore_ascii_case("authorization") {
+                    continue;
+                }
+                if let (Ok(name), Ok(v)) = (
+                    HeaderName::try_from(key.as_str()),
+                    HeaderValue::from_str(&value),
+                ) {
+                    headers.insert(name, v);
                 }
             }
         }

@@ -14,6 +14,14 @@ pub trait DynamicCredentialSource: Send + Sync + std::fmt::Debug {
     /// Bearer to send to `base_url`, or `None` when this source does not cover it.
     fn bearer_for(&self, base_url: &str) -> Option<String>;
 
+    /// Extra headers the credential requires (for example tenant ids that must
+    /// accompany an identity token), sent only when [`Self::bearer_for`] returns
+    /// a bearer for the same URL. Applied after `bearer_for`, so a source cannot
+    /// use this to replace `Authorization`.
+    fn headers_for(&self, _base_url: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Awaited before a request to `base_url`; refresh an expiring token here.
     fn prepare<'a>(&'a self, _base_url: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async {})
@@ -38,6 +46,16 @@ fn snapshot() -> Vec<Arc<dyn DynamicCredentialSource>> {
 /// The first registered source's bearer for `base_url`.
 pub fn bearer_for(base_url: &str) -> Option<String> {
     snapshot().iter().find_map(|s| s.bearer_for(base_url))
+}
+
+/// Extra headers from the first source that supplies a bearer for `base_url`.
+pub fn headers_for(base_url: &str) -> Vec<(String, String)> {
+    let sources = snapshot();
+    sources
+        .iter()
+        .find(|s| s.bearer_for(base_url).is_some())
+        .map(|s| s.headers_for(base_url))
+        .unwrap_or_default()
 }
 
 /// Let every source refresh before a request to `base_url`.

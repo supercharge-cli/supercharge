@@ -304,6 +304,15 @@ const SETUP_PROVIDERS: &[SetupProviderProfile] = &[
         curated: &["large-model-latest", "codestral-latest"],
     },
     SetupProviderProfile {
+        id: "mistral-oidc",
+        name: "Mistral CLI",
+        description: "OIDC sign-in. Short-lived tokens refreshed against auth.mistral.ai.",
+        base_url: "https://api.mistral.ai/v1",
+        default_model: "large-model-latest",
+        format: SetupWireFormat::Openai,
+        curated: &["large-model-latest", "codestral-latest"],
+    },
+    SetupProviderProfile {
         id: "mistral",
         name: "Mistral API Key",
         description: "Manually supplied Mistral API key (Chat Completions)",
@@ -1586,7 +1595,7 @@ fn apply_provider_setup_to_document(
         }
         // Mistral bills a request to the console's Vibe plan only when it carries this
         // label; without it a subscription key falls back to the pay-per-use API budget.
-        if provider_id == "mistral-auth" {
+        if provider_id == "mistral-auth" || provider_id == "mistral-oidc" {
             let body = child_table_mut(provider, "extra_body", "model_providers.setup.extra_body")?;
             let metadata = child_table_mut(
                 body,
@@ -1655,13 +1664,14 @@ fn apply_provider_setup_to_document(
         } else {
             slot.insert("api_key", toml_edit::value(api_key));
         }
-        if provider_id == "mistral" || provider_id == "mistral-auth" {
+        if provider_id == "mistral" || provider_id == "mistral-auth" || provider_id == "mistral-oidc"
+        {
             slot.insert(
                 "mode",
-                toml_edit::value(if provider_id == "mistral-auth" {
-                    "browser"
-                } else {
-                    "api_key"
+                toml_edit::value(match provider_id {
+                    "mistral-auth" => "browser",
+                    "mistral-oidc" => "oidc",
+                    _ => "api_key",
                 }),
             );
         }
@@ -1798,6 +1808,7 @@ fn uses_isolated_provider_credentials(provider_id: &str) -> bool {
         provider_id,
         "mistral"
             | "mistral-auth"
+            | "mistral-oidc"
             | supercharge_sampler::opencode_inference::GO_PROVIDER_ID
             | supercharge_sampler::opencode_inference::ZEN_PROVIDER_ID
             | crate::agent::codex_oauth::CODEX_PROVIDER_ID

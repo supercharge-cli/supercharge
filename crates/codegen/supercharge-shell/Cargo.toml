@@ -46,6 +46,7 @@ chrono = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
 ignore = { workspace = true }
 jsonschema = { workspace = true }
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 futures = { workspace = true }
 glob = { workspace = true }
 globset = { workspace = true }

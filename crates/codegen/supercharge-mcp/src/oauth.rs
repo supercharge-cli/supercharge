@@ -82,7 +82,7 @@ fn configured_redirect(port: u16, public_url: Option<&str>) -> Result<String, St
     }
 }
 
-const MCP_OAUTH_CLIENT_NAME: &str = "Grok";
+const MCP_OAUTH_CLIENT_NAME: &str = "Supercharge";
 
 const CREDENTIAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 

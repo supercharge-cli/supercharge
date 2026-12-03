@@ -16,6 +16,7 @@ pub mod image_provider;
 pub mod init;
 pub mod mistral_browser_sign_in;
 pub mod mistral_credits;
+pub mod mistral_oidc;
 pub mod model_providers;
 pub mod mvp_agent;
 pub mod nous_oauth;

@@ -589,9 +589,12 @@ impl SetupModalState {
         if self.generation != generation {
             return None;
         }
-        self.browser_sign_in_url =
+        self.browser_sign_in_url = if self.provider_id == "mistral-oidc" {
+            supercharge_shell::agent::mistral_oidc::sign_in_url(generation).unwrap_or_default()
+        } else {
             supercharge_shell::agent::mistral_browser_sign_in::sign_in_url(generation)
-                .unwrap_or_default();
+                .unwrap_or_default()
+        };
         self.browser_status = if self.browser_sign_in_url.is_empty() {
             "Waiting for browser sign-in. If the page did not open, cancel and try again.".into()
         } else {
@@ -610,6 +613,37 @@ impl SetupModalState {
             return None;
         }
         match result {
+            Ok(()) if self.provider_id == "mistral-oidc" => {
+                if let Err(error) = supercharge_shell::agent::mistral_oidc::persist_marker() {
+                    self.browser_return = true;
+                    self.step = SetupStep::FetchError {
+                        message: error.to_string(),
+                    };
+                    return None;
+                }
+                self.api_key
+                    .set_text(supercharge_shell::agent::mistral_oidc::API_KEY_MARKER);
+                self.api_key_prefilled = false;
+                self.api_key_owner = None;
+                self.browser_status = "Signed in.".into();
+                if let Some(profile) = supercharge_shell::agent::provider_setup::find_setup_provider(
+                    "mistral-oidc",
+                ) {
+                    self.models = profile
+                        .curated
+                        .iter()
+                        .map(|id| supercharge_shell::agent::provider_setup::ProviderModel {
+                            id: (*id).to_owned(),
+                            name: (*id).to_owned(),
+                            context_window: None,
+                            supports_thinking: false,
+                        })
+                        .collect();
+                }
+                self.selected = 0;
+                self.step = SetupStep::PickModel;
+                None
+            }
             Ok(()) => {
                 let Some(api_key) =
                     supercharge_shell::agent::mistral_browser_sign_in::take_api_key(generation)
@@ -748,7 +782,11 @@ pub fn handle_setup_key(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                 SetupOutcome::Changed
             }
             SetupStep::BrowserSignIn => {
-                supercharge_shell::agent::mistral_browser_sign_in::cancel_live(state.generation);
+                if state.provider_id == "mistral-oidc" {
+                    supercharge_shell::agent::mistral_oidc::cancel_live(state.generation);
+                } else {
+                    supercharge_shell::agent::mistral_browser_sign_in::cancel_live(state.generation);
+                }
                 state.browser_status.clear();
                 state.step = SetupStep::PickProvider;
                 state.selected = 0;
@@ -1064,7 +1102,7 @@ fn handle_pick_provider(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                 state.base_url.set_text(profile.base_url);
                 state.filter.reset();
                 state.selected = 0;
-                if profile.id == "mistral-auth" {
+                if profile.id == "mistral-auth" || profile.id == "mistral-oidc" {
                     state.browser_return = false;
                     state.browser_sign_in_url.clear();
                     state.browser_status = "Starting browser sign-in…".into();
@@ -1074,6 +1112,9 @@ fn handle_pick_provider(state: &mut SetupModalState, key: &KeyEvent) -> SetupOut
                     state.api_key_prefilled = false;
                     state.api_key_owner = None;
                     state.generation = next_generation();
+                    if profile.id == "mistral-oidc" {
+                        supercharge_shell::agent::mistral_oidc::claim_generation(state.generation);
+                    }
                     state.step = SetupStep::BrowserSignIn;
                     return SetupOutcome::StartMistralBrowser {
                         generation: state.generation,
