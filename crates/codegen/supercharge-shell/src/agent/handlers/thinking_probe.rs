@@ -1,8 +1,8 @@
 //! Thinking capability probe for models whose support is unknown.
 //!
 //! When the effort picker opens (TUI) or an effort is set (TUI or ACP) on a model that the
-//! catalog does not mark as thinking-capable, a few tiny requests find out which thinking
-//! parameter the provider accepts (see `supercharge_sampler::thinking_probe`). The result is
+//! catalog does not mark as thinking-capable, one request with an illegal effort reads the
+//! real levels from the provider's rejection (see `supercharge_sampler::thinking_probe`). The result is
 //! cached per provider + model on disk, folded into the model catalog, and used to shape real
 //! requests. The probe is bounded by [`PROBE_BUDGET`] so it never stalls the UI for long.
 

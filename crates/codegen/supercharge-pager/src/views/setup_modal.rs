@@ -1325,9 +1325,10 @@ fn accept_pick_model_enter(state: &mut SetupModalState) -> SetupOutcome {
 }
 
 fn accept_listed_model(state: &mut SetupModalState, model: ProviderModel) -> SetupOutcome {
-    if state.picker_only && model.supports_thinking {
+    if model.supports_thinking {
         // The catalog's guess is a fallback: ask the provider which levels it
-        // really takes, then open the picker with the answer.
+        // really takes, then open the picker with the answer. `/setup` and
+        // `/models` both use that reply.
         let levels: Vec<String> =
             supercharge_shell::agent::provider_setup::reasoning_effort_ids_for_model(&model.id)
                 .iter()
@@ -2684,10 +2685,23 @@ mod tests {
             },
         );
         match handle_setup_key(&mut state, &enter()) {
+            SetupOutcome::ProbeEffort(request) => {
+                assert_eq!(request.model_id, "o3-mini");
+                assert_eq!(request.base_url, "https://api.openai.com/v1");
+            }
+            other => panic!("expected effort probe, got {other:?}"),
+        }
+        apply_effort_probe(
+            &mut state,
+            "o3-mini",
+            Some(vec!["high".into(), "low".into()]),
+        );
+        match handle_setup_key(&mut state, &enter()) {
             SetupOutcome::Save { setup, .. } => {
                 assert_eq!(setup.model_id, "o3-mini");
                 assert_eq!(setup.base_url, "https://api.openai.com/v1");
                 assert_eq!(setup.format, SetupWireFormat::Openai);
+                assert_eq!(state.selected_effort.as_deref(), Some("high"));
             }
             other => panic!("expected save, got {other:?}"),
         }

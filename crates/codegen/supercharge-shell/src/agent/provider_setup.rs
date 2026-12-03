@@ -694,9 +694,26 @@ pub fn fetch_setup_provider_catalog(
 }
 
 pub fn resolve_provider_models_list_url(base_url: &str, provider_id: Option<&str>) -> String {
+    if is_mistral_setup_provider(provider_id) {
+        return mistral_model_catalog_url(base_url);
+    }
     supercharge_sampler::opencode_inference::models_list_url_for(provider_id, base_url)
         .map(str::to_owned)
         .unwrap_or_else(|| provider_models_list_url(base_url))
+}
+
+fn is_mistral_setup_provider(provider_id: Option<&str>) -> bool {
+    matches!(
+        provider_id,
+        Some("mistral" | "mistral-auth" | "mistral-oidc")
+    )
+}
+
+/// Vibe's model picker: `{api}/model-catalog?surface=vibe-code`, with `/v1` removed.
+fn mistral_model_catalog_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{base}/model-catalog?surface=vibe-code")
 }
 
 pub fn provider_models_list_url(base_url: &str) -> String {
@@ -736,12 +753,12 @@ fn provider_chat_url(base_url: &str) -> String {
 }
 
 /// Effort levels a provider actually accepts for `model`, learned from the
-/// provider's own rejection message.
+/// provider's own rejection of [`supercharge_sampler::thinking_probe::SENTINEL_EFFORT`].
 ///
-/// Sends one tiny request claiming an effort no provider supports; a 400 that
-/// names the supported values is the answer. Returns `None` when the provider
-/// accepts the sentinel (the model takes any effort) or the reply says nothing
-/// useful, so callers fall back to their default menu.
+/// Sends one tiny request with that illegal effort. A 400/422 that names the
+/// real levels is the answer. Returns `None` when the provider accepts the
+/// sentinel or the reply says nothing useful, so callers fall back to their
+/// default menu.
 pub fn probe_supported_efforts(
     base_url: &str,
     api_key: &str,
@@ -764,7 +781,7 @@ pub fn probe_supported_efforts(
     body.insert("stream".into(), serde_json::json!(false));
     body.insert(
         "reasoning_effort".into(),
-        serde_json::json!(SENTINEL_EFFORT),
+        serde_json::json!(supercharge_sampler::thinking_probe::SENTINEL_EFFORT),
     );
     let client = crate::http::shared_startup_blocking_client();
     let request = client
@@ -783,36 +800,10 @@ pub fn probe_supported_efforts(
     }
 }
 
-/// Effort value that no real provider accepts, used to elicit the supported list.
-const SENTINEL_EFFORT: &str = "test";
-
-/// Pull the supported effort ids out of a provider's rejection message, keeping
-/// only levels this client can send. Order follows the provider's own listing.
+/// Pull the supported effort ids out of a provider's rejection, keeping only
+/// levels this client can send. Order follows the provider's own listing.
 fn parse_supported_efforts(body: &str) -> Option<Vec<String>> {
-    let lower = body.to_ascii_lowercase();
-    let marker = lower.find("supported values")?;
-    let after = &body[marker..];
-    let open = after.find('[')?;
-    let close = after[open..].find(']')? + open;
-    let listed = &after[open + 1..close];
-    let mut efforts: Vec<String> = Vec::new();
-    for raw in listed.split(',') {
-        let cleaned = raw
-            .trim()
-            .trim_matches(|c| c == '\'' || c == '"' || c == '`')
-            .trim()
-            .to_ascii_lowercase();
-        if cleaned.is_empty()
-            || cleaned
-                .parse::<crate::sampling::types::ReasoningEffort>()
-                .is_err()
-            || efforts.iter().any(|seen| *seen == cleaned)
-        {
-            continue;
-        }
-        efforts.push(cleaned);
-    }
-    (!efforts.is_empty()).then_some(efforts)
+    supercharge_sampler::thinking_probe::parse_thinking_rejection(body).map(|(_, efforts)| efforts)
 }
 
 fn looks_anthropic(base_url: &str, format: SetupWireFormat) -> bool {
@@ -1179,12 +1170,85 @@ fn is_loopback_host(host: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Vibe `/model-catalog?surface=vibe-code` entries, in catalog order.
+/// Entries without function calling, or served by another provider, are dropped.
+fn parse_mistral_model_catalog(body: &Value) -> Option<Vec<ProviderModel>> {
+    let entries = body.get("models")?.as_array()?;
+    if !entries
+        .iter()
+        .any(|entry| entry.get("label").and_then(Value::as_str).is_some())
+    {
+        return None;
+    }
+    let mut models = Vec::new();
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let label = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() || label.is_empty() || id.len() > MAX_MODEL_ID_LEN {
+            continue;
+        }
+        if obj
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_some_and(|provider| !provider.eq_ignore_ascii_case("mistral"))
+        {
+            continue;
+        }
+        let function_calling = obj
+            .pointer("/capabilities/function_calling")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !function_calling {
+            continue;
+        }
+        let supports_thinking = obj
+            .pointer("/parameters/reasoning")
+            .and_then(Value::as_array)
+            .is_some_and(|levels| {
+                levels.iter().any(|level| {
+                    level
+                        .as_str()
+                        .is_some_and(|value| !matches!(value.trim(), "" | "none" | "off"))
+                })
+            });
+        models.push(ProviderModel {
+            id: id.to_owned(),
+            name: label.to_owned(),
+            context_window: obj
+                .get("max_context_length")
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0),
+            supports_thinking,
+        });
+        if models.len() >= MAX_MODELS {
+            break;
+        }
+    }
+    Some(models)
+}
+
 /// Parse an OpenAI- or Anthropic-compatible `/models` JSON body.
 pub fn parse_openai_models_list(body: &Value) -> Vec<ProviderModel> {
     parse_openai_models_list_for(body, None)
 }
 
 fn parse_openai_models_list_for(body: &Value, provider_id: Option<&str>) -> Vec<ProviderModel> {
+    if is_mistral_setup_provider(provider_id)
+        && let Some(models) = parse_mistral_model_catalog(body)
+    {
+        return models;
+    }
     let entries = body
         .get("data")
         .or_else(|| body.get("models"))
@@ -2438,6 +2502,52 @@ fn load_existing_provider_setup_for_model_at(
 #[cfg(test)]
 mod effort_probe_tests {
     use super::*;
+
+    #[test]
+    fn mistral_lists_the_vibe_model_catalog() {
+        assert_eq!(
+            resolve_provider_models_list_url("https://api.mistral.ai/v1", Some("mistral-auth")),
+            "https://api.mistral.ai/model-catalog?surface=vibe-code"
+        );
+        let body = serde_json::json!({
+            "models": [
+                {
+                    "id": "mistral-large-4-0",
+                    "label": "Mistral Large 4",
+                    "provider": "mistral",
+                    "max_context_length": 1048576,
+                    "parameters": {"reasoning": ["low", "medium", "high"]},
+                    "capabilities": {"function_calling": true}
+                },
+                {
+                    "id": "zai-glm-5-3",
+                    "label": "GLM 5.3 (Mistral Hosted)",
+                    "provider": "mistral",
+                    "parameters": {"reasoning": ["high"]},
+                    "capabilities": {"function_calling": true}
+                },
+                {
+                    "id": "embed",
+                    "label": "Embed",
+                    "provider": "mistral",
+                    "capabilities": {"function_calling": false}
+                },
+                {
+                    "id": "other",
+                    "label": "Other host",
+                    "provider": "elsewhere",
+                    "capabilities": {"function_calling": true}
+                }
+            ]
+        });
+        let models = parse_openai_models_list_for(&body, Some("mistral-oidc"));
+        assert_eq!(
+            models.iter().map(|model| model.name.as_str()).collect::<Vec<_>>(),
+            vec!["Mistral Large 4", "GLM 5.3 (Mistral Hosted)"]
+        );
+        assert!(models[0].supports_thinking);
+        assert_eq!(models[0].context_window, Some(1_048_576));
+    }
 
     #[test]
     fn reads_supported_values_from_a_rejection() {

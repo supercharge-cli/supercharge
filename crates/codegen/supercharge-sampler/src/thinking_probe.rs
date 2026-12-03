@@ -1,11 +1,10 @@
 //! Thinking-parameter capability probe and its on-disk cache.
 //!
 //! Providers spell "think harder" differently. For a model whose thinking support is unknown,
-//! [`SamplingClient::probe_thinking`](crate::client::SamplingClient::probe_thinking) sends a few
-//! tiny requests, each with a different parameter shape, and records the first shape the
-//! provider clearly accepts plus the effort levels it takes. The result is cached per
-//! provider base URL + model in `~/.supercharge/cache/thinking-probe.json`, and chat requests
-//! are rewritten to that shape by [`apply_shape_to_chat_body`].
+//! [`SamplingClient::probe_thinking`](crate::client::SamplingClient::probe_thinking) sends one
+//! tiny request with [`SENTINEL_EFFORT`] and reads the real levels from the rejection. The
+//! result is cached per provider base URL + model in `~/.supercharge/cache/thinking-probe.json`,
+//! and chat requests are rewritten to that shape by [`apply_shape_to_chat_body`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -63,7 +62,11 @@ impl ThinkingProbeResult {
 
 /// Normalized cache key for a provider base URL and model.
 pub fn cache_key(base_url: &str, model: &str) -> String {
-    format!("{}|{}", base_url.trim().trim_end_matches('/').to_ascii_lowercase(), model.trim())
+    format!(
+        "{}|{}",
+        base_url.trim().trim_end_matches('/').to_ascii_lowercase(),
+        model.trim()
+    )
 }
 
 fn cache_path() -> Option<PathBuf> {
@@ -71,7 +74,12 @@ fn cache_path() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".supercharge").join("cache").join("thinking-probe.json"))
+    Some(
+        PathBuf::from(home)
+            .join(".supercharge")
+            .join("cache")
+            .join("thinking-probe.json"),
+    )
 }
 
 fn cache() -> &'static Mutex<Option<HashMap<String, ThinkingProbeResult>>> {
@@ -248,7 +256,9 @@ pub fn classify_probe_response(status: u16, body: &str, param_names: &[&str]) ->
             || v.get("output")
                 .and_then(Value::as_array)
                 .is_some_and(|items| {
-                    items.iter().any(|i| i.get("type").and_then(Value::as_str) == Some("reasoning"))
+                    items
+                        .iter()
+                        .any(|i| i.get("type").and_then(Value::as_str) == Some("reasoning"))
                 });
         return if reasoning_tokens || has_reasoning_text {
             ProbeVerdict::Clear
@@ -262,6 +272,128 @@ pub fn classify_probe_response(status: u16, body: &str, param_names: &[&str]) ->
         return ProbeVerdict::Rejected;
     }
     ProbeVerdict::Inconclusive
+}
+
+/// Effort value no provider accepts. The rejection names the real levels.
+pub const SENTINEL_EFFORT: &str = "Superthink";
+
+/// Read the thinking parameter and its accepted levels from a 400/422 body.
+///
+/// Providers answer an illegal effort by naming the field and listing the real
+/// values, either as a JSON `enum` / `supported_values` array or as a quoted
+/// list in the message. Levels this client cannot send are dropped.
+pub fn parse_thinking_rejection(body: &str) -> Option<(ThinkingShape, Vec<String>)> {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if let Some(found) = efforts_from_json(&parsed) {
+        let shape = shape_from_text(body).unwrap_or(ThinkingShape::ReasoningEffort);
+        return Some((shape, found));
+    }
+    let efforts = efforts_from_text(body)?;
+    let shape = shape_from_text(body).unwrap_or(ThinkingShape::ReasoningEffort);
+    Some((shape, efforts))
+}
+
+fn keep_effort(raw: &str, efforts: &mut Vec<String>) {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '\'' | '"' | '`'))
+        .trim()
+        .to_ascii_lowercase();
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case(SENTINEL_EFFORT)
+        || !is_sendable_effort(&cleaned)
+        || efforts.iter().any(|seen| seen == &cleaned)
+    {
+        return;
+    }
+    efforts.push(cleaned);
+}
+
+fn is_sendable_effort(id: &str) -> bool {
+    matches!(
+        id,
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+fn efforts_from_json(value: &Value) -> Option<Vec<String>> {
+    let mut efforts = Vec::new();
+    collect_effort_arrays(value, &mut efforts);
+    (!efforts.is_empty()).then_some(efforts)
+}
+
+fn collect_effort_arrays(value: &Value, efforts: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    keep_effort(text, efforts);
+                } else if let Some(obj) = item.as_object() {
+                    for key in ["effort", "value", "id", "name"] {
+                        if let Some(text) = obj.get(key).and_then(Value::as_str) {
+                            keep_effort(text, efforts);
+                        }
+                    }
+                }
+                collect_effort_arrays(item, efforts);
+            }
+        }
+        Value::Object(map) => {
+            for child in map.values() {
+                collect_effort_arrays(child, efforts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn efforts_from_text(body: &str) -> Option<Vec<String>> {
+    let lower = body.to_ascii_lowercase();
+    let marker = ["supported values", "allowed values", "must be one of", "one of"]
+        .iter()
+        .find_map(|needle| lower.find(needle).map(|at| at + needle.len()))?;
+    let after = &body[marker..];
+    let mut efforts = Vec::new();
+    if let Some(open) = after.find('[')
+        && let Some(rel_close) = after[open..].find(']')
+    {
+        for raw in after[open + 1..open + rel_close].split(',') {
+            keep_effort(raw, &mut efforts);
+        }
+    }
+    if efforts.is_empty() {
+        let mut rest = after;
+        while let Some(start) = rest.find(['\'', '"', '`']) {
+            let quote = rest.as_bytes()[start] as char;
+            let tail = &rest[start + 1..];
+            let Some(end) = tail.find(quote) else {
+                break;
+            };
+            keep_effort(&tail[..end], &mut efforts);
+            rest = &tail[end + 1..];
+            if rest.starts_with('.') || rest.starts_with('\n') {
+                break;
+            }
+        }
+    }
+    (!efforts.is_empty()).then_some(efforts)
+}
+
+fn shape_from_text(body: &str) -> Option<ThinkingShape> {
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("reasoning_effort") {
+        Some(ThinkingShape::ReasoningEffort)
+    } else if lower.contains("enable_thinking") {
+        Some(ThinkingShape::EnableThinking)
+    } else if lower.contains("include_reasoning") {
+        Some(ThinkingShape::IncludeReasoning)
+    } else if lower.contains("budget_tokens") {
+        Some(ThinkingShape::ThinkingBudget)
+    } else if lower.contains("reasoning") {
+        Some(ThinkingShape::ReasoningObject)
+    } else {
+        None
+    }
 }
 
 /// Effort levels to try after a level-carrying shape is accepted with `low`.
@@ -308,28 +440,52 @@ mod tests {
 
     #[test]
     fn shapes_render_expected_params() {
-        assert_eq!(Value::Object(shape_params(ThinkingShape::ReasoningObject, "low")), json!({"reasoning":{"effort":"low"}}));
+        assert_eq!(
+            Value::Object(shape_params(ThinkingShape::ReasoningObject, "low")),
+            json!({"reasoning":{"effort":"low"}})
+        );
         assert_eq!(
             Value::Object(shape_params(ThinkingShape::ThinkingBudget, "medium")),
             json!({"thinking":{"type":"enabled","budget_tokens":8192}})
         );
-        assert_eq!(Value::Object(shape_params(ThinkingShape::EnableThinking, "none")), json!({"enable_thinking":false}));
-        assert_eq!(Value::Object(shape_params(ThinkingShape::IncludeReasoning, "high")), json!({"include_reasoning":true}));
+        assert_eq!(
+            Value::Object(shape_params(ThinkingShape::EnableThinking, "none")),
+            json!({"enable_thinking":false})
+        );
+        assert_eq!(
+            Value::Object(shape_params(ThinkingShape::IncludeReasoning, "high")),
+            json!({"include_reasoning":true})
+        );
     }
 
     #[test]
     fn rewrites_chat_body_to_cached_shape() {
-        let r = ThinkingProbeResult { shape: ThinkingShape::ThinkingBudget, efforts: vec!["high".into()], probed_at: 0 };
+        let r = ThinkingProbeResult {
+            shape: ThinkingShape::ThinkingBudget,
+            efforts: vec!["high".into()],
+            probed_at: 0,
+        };
         let mut body = json!({"model":"m","reasoning_effort":"high","max_tokens":1000});
         assert!(apply_shape_to_chat_body(&mut body, &r));
-        assert_eq!(body, json!({"model":"m","max_tokens":20480,"thinking":{"type":"enabled","budget_tokens":16384}}));
+        assert_eq!(
+            body,
+            json!({"model":"m","max_tokens":20480,"thinking":{"type":"enabled","budget_tokens":16384}})
+        );
 
-        let r = ThinkingProbeResult { shape: ThinkingShape::ReasoningEffort, efforts: efforts_for(ThinkingShape::ReasoningEffort, false, false), probed_at: 0 };
+        let r = ThinkingProbeResult {
+            shape: ThinkingShape::ReasoningEffort,
+            efforts: efforts_for(ThinkingShape::ReasoningEffort, false, false),
+            probed_at: 0,
+        };
         let mut body = json!({"reasoning_effort":"xhigh"});
         assert!(apply_shape_to_chat_body(&mut body, &r));
         assert_eq!(body, json!({"reasoning_effort":"high"}));
 
-        let r = ThinkingProbeResult { shape: ThinkingShape::Unsupported, efforts: vec![], probed_at: 0 };
+        let r = ThinkingProbeResult {
+            shape: ThinkingShape::Unsupported,
+            efforts: vec![],
+            probed_at: 0,
+        };
         let mut body = json!({"reasoning_effort":"low"});
         assert!(apply_shape_to_chat_body(&mut body, &r));
         assert_eq!(body, json!({}));
@@ -337,12 +493,42 @@ mod tests {
 
     #[test]
     fn classifies_probe_responses() {
-        assert_eq!(classify_probe_response(200, r#"{"usage":{"completion_tokens_details":{"reasoning_tokens":12}}}"#, &[]), ProbeVerdict::Clear);
-        assert_eq!(classify_probe_response(200, r#"{"choices":[{"message":{"reasoning_content":"hmm"}}]}"#, &[]), ProbeVerdict::Clear);
-        assert_eq!(classify_probe_response(200, r#"{"choices":[{"message":{"content":"hi"}}]}"#, &[]), ProbeVerdict::Tentative);
-        assert_eq!(classify_probe_response(400, "unknown parameter reasoning_effort", &["reasoning_effort"]), ProbeVerdict::Rejected);
-        assert_eq!(classify_probe_response(500, "", &[]), ProbeVerdict::Inconclusive);
-        assert_eq!(classify_probe_response(401, "", &[]), ProbeVerdict::Inconclusive);
+        assert_eq!(
+            classify_probe_response(
+                200,
+                r#"{"usage":{"completion_tokens_details":{"reasoning_tokens":12}}}"#,
+                &[]
+            ),
+            ProbeVerdict::Clear
+        );
+        assert_eq!(
+            classify_probe_response(
+                200,
+                r#"{"choices":[{"message":{"reasoning_content":"hmm"}}]}"#,
+                &[]
+            ),
+            ProbeVerdict::Clear
+        );
+        assert_eq!(
+            classify_probe_response(200, r#"{"choices":[{"message":{"content":"hi"}}]}"#, &[]),
+            ProbeVerdict::Tentative
+        );
+        assert_eq!(
+            classify_probe_response(
+                400,
+                "unknown parameter reasoning_effort",
+                &["reasoning_effort"]
+            ),
+            ProbeVerdict::Rejected
+        );
+        assert_eq!(
+            classify_probe_response(500, "", &[]),
+            ProbeVerdict::Inconclusive
+        );
+        assert_eq!(
+            classify_probe_response(401, "", &[]),
+            ProbeVerdict::Inconclusive
+        );
     }
 
     #[test]
@@ -352,12 +538,34 @@ mod tests {
         // SAFETY: test-only env mutation scoped to this process's probe cache.
         unsafe { std::env::set_var("SUPERCHARGE_THINKING_PROBE_CACHE", &path) };
         reset_memory_cache();
-        let r = ThinkingProbeResult { shape: ThinkingShape::EnableThinking, efforts: vec!["high".into()], probed_at: 1 };
+        let r = ThinkingProbeResult {
+            shape: ThinkingShape::EnableThinking,
+            efforts: vec!["high".into()],
+            probed_at: 1,
+        };
         store("https://Api.Example/v1/", "qwen3-max", r.clone());
         reset_memory_cache();
         assert_eq!(lookup("https://api.example/v1", "qwen3-max"), Some(r));
         let _ = std::fs::remove_dir_all(dir);
         unsafe { std::env::remove_var("SUPERCHARGE_THINKING_PROBE_CACHE") };
         reset_memory_cache();
+    }
+
+    #[test]
+    fn rejection_lists_real_levels_from_a_bracket_or_an_enum() {
+        let bracket = r#"{"error":{"message":"reasoning_effort 'Superthink' is not supported; supported values: ['low', 'high', 'max']"}}"#;
+        let (shape, efforts) = parse_thinking_rejection(bracket).unwrap();
+        assert_eq!(shape, ThinkingShape::ReasoningEffort);
+        assert_eq!(efforts, vec!["low", "high", "max"]);
+
+        let objects = r#"{"error":{"param":"reasoning","enum":[{"effort":"low"},{"effort":"medium"},{"effort":"turbo"}]}}"#;
+        let (shape, efforts) = parse_thinking_rejection(objects).unwrap();
+        assert_eq!(shape, ThinkingShape::ReasoningObject);
+        assert_eq!(efforts, vec!["low", "medium"]);
+
+        let quoted = "reasoning_effort must be one of 'minimal', 'low', 'medium', and 'high'.";
+        let (_, efforts) = parse_thinking_rejection(quoted).unwrap();
+        assert_eq!(efforts, vec!["minimal", "low", "medium", "high"]);
+        assert!(parse_thinking_rejection("model not found").is_none());
     }
 }
