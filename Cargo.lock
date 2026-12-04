@@ -11590,7 +11590,7 @@ dependencies = [
 
 [[package]]
 name = "supercharge-pager"
-version = "1.4.54"
+version = "1.4.70"
 dependencies = [
  "agent-client-protocol",
  "ansi-to-tui",
@@ -11698,7 +11698,7 @@ dependencies = [
 
 [[package]]
 name = "supercharge-pager-bin"
-version = "1.4.54"
+version = "1.4.70"
 dependencies = [
  "anyhow",
  "clap",
@@ -12365,7 +12365,7 @@ dependencies = [
 
 [[package]]
 name = "supercharge-superagent"
-version = "1.4.54"
+version = "1.4.70"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -12748,7 +12748,7 @@ dependencies = [
 
 [[package]]
 name = "supercharge-version"
-version = "1.4.54"
+version = "1.4.70"
 dependencies = [
  "semver",
 ]
