@@ -322,6 +322,21 @@ const SETUP_PROVIDERS: &[SetupProviderProfile] = &[
         curated: &["large-model-latest", "codestral-latest"],
     },
     SetupProviderProfile {
+        id: "sarvam",
+        name: "Sarvam",
+        description: "Chat Completions at api.sarvam.ai/v2. Paste the API subscription key.",
+        base_url: "https://api.sarvam.ai/v2",
+        default_model: "sarvam-105b",
+        format: SetupWireFormat::Openai,
+        curated: &[
+            "sarvam-105b",
+            "glm5.3",
+            "glm5.3-flash",
+            "gemma4",
+            "deepseekv4.1-flash-1017",
+        ],
+    },
+    SetupProviderProfile {
         id: "together",
         name: "Together AI",
         description: "Open models inference",
@@ -730,31 +745,31 @@ pub fn provider_models_list_url(base_url: &str) -> String {
     if base.is_empty() {
         return String::new();
     }
+    if openai_compat_base_includes_version(&base) {
+        return format!("{base}/models");
+    }
+    format!("{base}/v1/models")
+}
+
+/// True when `base` already names the version segment the provider expects
+/// (`/v1` or `/v2`, or a non-versioned OpenAI-compatible prefix).
+fn openai_compat_base_includes_version(base: &str) -> bool {
     let lower = base.to_ascii_lowercase();
-    if lower.ends_with("/v1")
+    lower.ends_with("/v1")
+        || lower.ends_with("/v2")
         || lower.ends_with("/anthropic")
         || lower.ends_with("paas/v4")
         || lower.contains("/openai")
         || lower.contains("compatible-mode")
         || lower.contains("/v1/")
-    {
-        return format!("{base}/models");
-    }
-    format!("{base}/v1/models")
+        || lower.contains("/v2/")
 }
 
 /// Chat endpoint for a provider base URL, mirroring `provider_models_list_url`'s
 /// `/v1` handling.
 fn provider_chat_url(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
-    let lower = base.to_ascii_lowercase();
-    if lower.ends_with("/v1")
-        || lower.ends_with("/anthropic")
-        || lower.ends_with("paas/v4")
-        || lower.contains("/openai")
-        || lower.contains("compatible-mode")
-        || lower.contains("/v1/")
-    {
+    if openai_compat_base_includes_version(base) {
         format!("{base}/chat/completions")
     } else {
         format!("{base}/v1/chat/completions")
@@ -2595,6 +2610,14 @@ mod effort_probe_tests {
         assert_eq!(
             provider_chat_url("https://api.example.com"),
             "https://api.example.com/v1/chat/completions"
+        );
+        assert_eq!(
+            provider_chat_url("https://api.sarvam.ai/v2"),
+            "https://api.sarvam.ai/v2/chat/completions"
+        );
+        assert_eq!(
+            provider_models_list_url("https://api.sarvam.ai/v2"),
+            "https://api.sarvam.ai/v2/models"
         );
     }
 }
