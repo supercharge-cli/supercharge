@@ -842,6 +842,7 @@ mod tests {
         use supercharge_tools::types::ToolInput;
         let input = ToolInput::WebSearch(WebSearchInput {
             query: "rust lang".into(),
+            objective: None,
             allowed_domains: None,
             mode: None,
             urls: None,
