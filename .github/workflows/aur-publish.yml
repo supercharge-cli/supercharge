@@ -1,0 +1,138 @@
+name: Publish AUR package
+
+# Bumps packaging/aur/supercharge-bin and pushes it to the AUR when a
+# Supercharge GitHub Release is published. Does not create tags or releases.
+
+on:
+  release:
+    types: [published]
+  repository_dispatch:
+    types: [aur-publish]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (for example v1.4.73). Defaults to the latest release.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || '' }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          case "${{ github.event_name }}" in
+            release)
+              TAG="${{ github.event.release.tag_name }}"
+              ;;
+            repository_dispatch)
+              TAG="${{ github.event.client_payload.tag }}"
+              ;;
+            workflow_dispatch)
+              TAG="${INPUT_TAG}"
+              ;;
+          esac
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release view --repo supercharge-cli/supercharge-releases --json tagName --jq .tagName)"
+          fi
+          TAG="${TAG#v}"
+          if [ -z "$TAG" ]; then
+            echo "Could not resolve a release tag." >&2
+            exit 1
+          fi
+          echo "tag=v${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Publishing AUR package for v${TAG}"
+
+      - name: Locate packaging directory
+        id: pkg
+        run: |
+          set -euo pipefail
+          if [ -d packaging/aur/supercharge-bin ]; then
+            echo "dir=packaging/aur/supercharge-bin" >> "$GITHUB_OUTPUT"
+          else
+            echo "This repository has no packaging/aur/supercharge-bin directory." >&2
+            exit 1
+          fi
+
+      - name: Bump pkgver and checksums
+        run: |
+          set -euo pipefail
+          chmod +x "${{ steps.pkg.outputs.dir }}/update-from-release.sh"
+          "${{ steps.pkg.outputs.dir }}/update-from-release.sh" "${{ steps.meta.outputs.tag }}"
+
+      - name: Regenerate .SRCINFO with makepkg
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/${{ steps.pkg.outputs.dir }}":/pkg -w /pkg archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm
+            pacman -S --noconfirm base-devel
+            useradd -m builder
+            chown -R builder /pkg
+            su builder -c "makepkg --printsrcinfo" > /tmp/SRCINFO
+            cat /tmp/SRCINFO > /pkg/.SRCINFO
+          '
+
+      - name: Configure AUR SSH
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUR_SSH_PRIVATE_KEY:-}" ]; then
+            echo "Missing AUR_SSH_PRIVATE_KEY secret." >&2
+            echo "Add the AUR deploy private key as AUR_SSH_PRIVATE_KEY, then re-run." >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur_supercharge
+          # Official AUR Ed25519 host key; fingerprint SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
+          printf 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN\n' > ~/.ssh/known_hosts
+          printf '%s\n' \
+            'Host aur.archlinux.org' \
+            '  User aur' \
+            '  IdentityFile ~/.ssh/aur_supercharge' \
+            '  IdentitiesOnly yes' \
+            > ~/.ssh/config
+          chmod 600 ~/.ssh/config ~/.ssh/aur_supercharge
+
+      - name: Push to the AUR
+        run: |
+          set -euo pipefail
+          SRC="${{ steps.pkg.outputs.dir }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          WORK="$(mktemp -d)"
+          if ! git clone "ssh://aur@aur.archlinux.org/supercharge-bin.git" "$WORK/aur"; then
+            echo "Could not clone ssh://aur@aur.archlinux.org/supercharge-bin.git" >&2
+            echo "Create an AUR account, add the deploy SSH public key, then re-run this workflow." >&2
+            exit 1
+          fi
+          cp -f "$SRC/PKGBUILD" "$SRC/.SRCINFO" "$SRC/LICENSE" "$WORK/aur/"
+          cd "$WORK/aur"
+          git config user.name "R3AP3Reditz"
+          git config user.email "173915885+R3AP3Reditz@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO LICENSE
+          if git diff --cached --quiet; then
+            echo "AUR package already up to date for ${VERSION}."
+            exit 0
+          fi
+          git commit -m "supercharge-bin ${VERSION}"
+          git push

@@ -1,0 +1,25 @@
+# Maintainer: R3AP3Reditz <173915885+R3AP3Reditz@users.noreply.github.com>
+# This package installs the official prebuilt Supercharge CLI for Arch Linux.
+
+pkgname=supercharge-bin
+pkgver=1.4.73
+pkgrel=1
+pkgdesc="Supercharge AI terminal CLI, a BYOK coding agent"
+arch=('x86_64' 'aarch64')
+url="https://www.superchargeai.in"
+license=('Apache-2.0')
+depends=('dbus' 'gcc-libs' 'glibc' 'libcap' 'systemd-libs' 'zlib')
+provides=('supercharge')
+conflicts=('supercharge')
+options=('!strip' '!debug')
+source=("LICENSE")
+source_x86_64=("supercharge-linux-x86_64-${pkgver}.xz::https://github.com/supercharge-cli/supercharge-releases/releases/download/v${pkgver}/supercharge-linux-x86_64.xz")
+source_aarch64=("supercharge-linux-aarch64-${pkgver}.xz::https://github.com/supercharge-cli/supercharge-releases/releases/download/v${pkgver}/supercharge-linux-aarch64.xz")
+sha256sums=('116f7778b9802e569b7fa3a532b17bd80eb13c67837def01eed093d4ea472f28')
+sha256sums_x86_64=('e0aa438298808e796923cbd4f453b2cd06b10589513ffa7c9701241232f4e8a1')
+sha256sums_aarch64=('91a2624987f45f270bf2dab0b377bc15243cee418441350f3df983300244910a')
+
+package() {
+  install -Dm755 "supercharge-linux-${CARCH}-${pkgver}" "${pkgdir}/usr/bin/supercharge"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

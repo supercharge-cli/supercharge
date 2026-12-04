@@ -33,3 +33,13 @@ The upstream first-party source in this tree is distributed under the Apache Lic
 ## Production direction
 
 The Rust service will be packaged for a persistent host with restart supervision and durable state. E2B is the isolated execution backend, not the permanent host for the agent process. Production credentials, channel tokens, model keys, and user data must remain outside Git.
+
+## Install
+
+Arch Linux users can install the prebuilt CLI from the AUR:
+
+```bash
+yay -S supercharge-bin
+```
+
+or `paru -S supercharge-bin`.

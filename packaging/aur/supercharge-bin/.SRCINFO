@@ -1,0 +1,26 @@
+pkgbase = supercharge-bin
+	pkgdesc = Supercharge AI terminal CLI, a BYOK coding agent
+	pkgver = 1.4.73
+	pkgrel = 1
+	url = https://www.superchargeai.in
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = dbus
+	depends = gcc-libs
+	depends = glibc
+	depends = libcap
+	depends = systemd-libs
+	depends = zlib
+	provides = supercharge
+	conflicts = supercharge
+	options = !strip
+	options = !debug
+	source = LICENSE
+	sha256sums = 116f7778b9802e569b7fa3a532b17bd80eb13c67837def01eed093d4ea472f28
+	source_x86_64 = supercharge-linux-x86_64-1.4.73.xz::https://github.com/supercharge-cli/supercharge-releases/releases/download/v1.4.73/supercharge-linux-x86_64.xz
+	sha256sums_x86_64 = e0aa438298808e796923cbd4f453b2cd06b10589513ffa7c9701241232f4e8a1
+	source_aarch64 = supercharge-linux-aarch64-1.4.73.xz::https://github.com/supercharge-cli/supercharge-releases/releases/download/v1.4.73/supercharge-linux-aarch64.xz
+	sha256sums_aarch64 = 91a2624987f45f270bf2dab0b377bc15243cee418441350f3df983300244910a
+
+pkgname = supercharge-bin
