@@ -6,7 +6,6 @@ pub struct RewindCommand;
 impl SlashCommand for RewindCommand {
     slash_meta! {
         name: "rewind",
-        aliases: ["undo"],
         description: "Rewind to a previous turn",
         usage: "/rewind",
         session_scoped: true,

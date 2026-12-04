@@ -965,6 +965,11 @@ impl SessionActor {
             self.file_state_tracker
                 .begin_prompt(current_prompt_index)
                 .await;
+            crate::session::coding_loop::arm_turn(
+                &supercharge_dirs::supercharge_home(),
+                self.tool_context.cwd.as_ref(),
+                &text,
+            );
             let trimmed = text.trim().to_string();
             if !trimmed.is_empty() {
                 self.chat_state_handle.cache_prompt_text(trimmed);
@@ -1419,6 +1424,24 @@ impl SessionActor {
         self.file_state_tracker
             .end_prompt(&self.tool_context.fs, current_prompt_index)
             .await;
+        let touched = self
+            .file_state_tracker
+            .get_rewind_point(current_prompt_index)
+            .await
+            .map(|point| {
+                point
+                    .file_snapshots
+                    .iter()
+                    .map(|(path, snap)| (path.as_path().display().to_string(), snap.content.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if let Some(note) = crate::session::coding_loop::finish_turn(
+            &supercharge_dirs::supercharge_home(),
+            &touched,
+        ) {
+            self.send_hook_annotation(&note).await;
+        }
         if let Some(mut rewind_point) = self
             .file_state_tracker
             .get_rewind_point(current_prompt_index)

@@ -1702,6 +1702,18 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             vec![]
         }
         Action::Rewind => dispatch_rewind(app),
+        Action::UndoLastTurn => {
+            let result = supercharge_shell::session::coding_loop::undo(
+                &supercharge_dirs::supercharge_home(),
+                std::path::Path::new(&app.cwd),
+            );
+            let text = match result {
+                Ok(message) => message,
+                Err(message) => message,
+            };
+            app.show_toast(&text);
+            vec![]
+        }
         Action::RewindShowPicker => dispatch_rewind_show_picker(app),
         Action::RewindPickerSelect(prompt_index) => {
             dispatch_rewind_picker_select(app, prompt_index)

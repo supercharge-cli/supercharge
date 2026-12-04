@@ -559,6 +559,7 @@ pub mod persistence;
 pub(crate) mod session_create_prefetch;
 pub use supercharge_shared::placeholder_images;
 pub mod plan_mode;
+pub mod coding_loop;
 pub mod prompt_history;
 pub mod prompt_parser;
 pub(crate) mod prompt_timing;

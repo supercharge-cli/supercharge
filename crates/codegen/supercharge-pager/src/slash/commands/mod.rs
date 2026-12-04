@@ -62,6 +62,8 @@ pub mod rename;
 pub mod resume;
 pub mod retry;
 pub mod rewind;
+pub mod tools_profile;
+pub mod undo_turn;
 pub mod screen_mode_switch;
 pub mod scroll_debug;
 pub mod search_setup;
@@ -118,6 +120,8 @@ pub fn builtin_commands() -> Vec<Arc<dyn SlashCommand>> {
         Arc::new(memory_ops::DreamCommand),
         Arc::new(recap::RecapCommand),
         Arc::new(rewind::RewindCommand),
+        Arc::new(undo_turn::UndoTurnCommand),
+        Arc::new(tools_profile::ToolsCommand),
         Arc::new(jump::JumpCommand),
         Arc::new(expand::ExpandCommand),
         Arc::new(edit_prompt::EditPromptCommand),
@@ -344,9 +348,8 @@ mod tests {
             assert_eq!(reg.get(alias).unwrap().name(), doctor.name());
             assert_eq!(reg.get(alias).unwrap().usage(), doctor.usage());
         }
-        let rewind = reg.get("rewind").unwrap();
-        assert_eq!(reg.get("undo").unwrap().name(), rewind.name());
-        assert_eq!(reg.get("undo").unwrap().usage(), rewind.usage());
+        assert_eq!(reg.get("undo").unwrap().name(), "undo");
+        assert_eq!(reg.get("rewind").unwrap().name(), "rewind");
     }
     #[test]
     fn exit_returns_quit_action() {

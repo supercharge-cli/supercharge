@@ -1023,6 +1023,8 @@ pub enum Action {
     ToggleGoalDetail,
     ToggleWorkflows,
     Rewind,
+    /// Restore the last turn's files, or drop its `supercharge:` commit.
+    UndoLastTurn,
     RewindShowPicker,
     RewindPickerSelect(usize),
     RewindConfirm(usize),

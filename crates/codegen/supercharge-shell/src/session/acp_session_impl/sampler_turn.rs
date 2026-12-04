@@ -431,7 +431,16 @@ impl SessionActor {
         let defs = bridge.tool_definitions_builtins_only().await;
 
         let plan_active = self.plan_mode.lock().is_active();
-        filter_cursor_tools_by_plan_mode(defs, plan_active)
+        let defs = filter_cursor_tools_by_plan_mode(defs, plan_active);
+        let mcp_configured = !self.mcp_state.lock().await.configs.is_empty();
+        let home = supercharge_dirs::supercharge_home();
+        if crate::session::coding_loop::resolve_profile(&home, mcp_configured)
+            == crate::session::coding_loop::ToolProfile::Core
+        {
+            crate::session::coding_loop::filter_core_tools(defs)
+        } else {
+            defs
+        }
     }
 
     pub(super) fn model_auth_facts(&self, model_id: &str) -> crate::agent::config::ModelAuthFacts {

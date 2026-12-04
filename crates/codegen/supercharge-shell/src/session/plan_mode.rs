@@ -353,7 +353,8 @@ pub(crate) fn plan_mode_edit_rejected_template() -> &'static str {
 /// Contains no placeholders.
 pub(crate) fn plan_mode_exit_reminder_template() -> &'static str {
     "\
-You have exited plan mode. You can now make edits, run tools, and take actions."
+You have exited plan mode. Implement the plan file. Do not rewrite the plan. \
+Stop when the patch matches the plan. You can now make edits, run tools, and take actions."
 }
 /// `target_path` is the absolute path the tool is trying to write to.
 /// `plan_file` is the absolute path from [`PlanModeTracker::plan_file_path`].
