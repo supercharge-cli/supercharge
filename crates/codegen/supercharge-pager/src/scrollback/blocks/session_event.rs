@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::app::actions::PermissionLabel;
@@ -163,6 +163,9 @@ pub enum SessionEvent {
         outcome: PlanReviewOutcome,
         permission: PermissionLabel,
     },
+    /// End-of-turn file card. Collapsed rows are the `+`/`-` brief and a file link.
+    /// Double-click expands a green/red diff for text. Images and other non-text stay one line.
+    TurnFiles(supercharge_shell::session::coding_loop::TurnFilesNote),
 }
 
 /// Debug-only, foldable view of observations created by a memory-v2 capture.
@@ -491,6 +494,17 @@ impl SessionEvent {
                 };
                 format!("Plan {verdict} · plan mode off · active permission mode: {permission}")
             }
+            SessionEvent::TurnFiles(note) => {
+                let mut text = note.lead.clone();
+                for file in &note.files {
+                    text.push('\n');
+                    text.push_str(&file.path);
+                    if file.kind == "text" && (file.added > 0 || file.removed > 0) {
+                        text.push_str(&format!(" +{} -{}", file.added, file.removed));
+                    }
+                }
+                text
+            }
         }
     }
 
@@ -641,6 +655,9 @@ impl SessionEventBlock {
 
 impl BlockContent for SessionEventBlock {
     fn output(&self, ctx: &BlockContext) -> BlockOutput {
+        if let SessionEvent::TurnFiles(note) = &self.event {
+            return turn_files_output(ctx, note);
+        }
         // Recap renders in the tool-call style (bullet, bold header, body)
         if let Some(summary) = self.event.recap_summary() {
             return self.recap_output(ctx, summary);
@@ -719,17 +736,21 @@ impl BlockContent for SessionEventBlock {
 
     fn is_foldable(&self) -> bool {
         // A recap with body content folds; other events are single informational lines with nothing to collapse
-        self.recap_has_body()
+        self.recap_has_body() || turn_files_expandable(&self.event)
     }
 
     fn is_selectable(&self) -> bool {
         // Recap is tool-like: navigable so it can be folded, but only once it has body content (mirrors `is_foldable`)
         // That way j/k never lands on the loading spinner or an empty recap. Other events stay non-interactive.
-        self.recap_has_body()
+        self.recap_has_body() || turn_files_expandable(&self.event)
     }
 
     fn default_display_mode(&self) -> DisplayMode {
-        DisplayMode::Expanded
+        if matches!(self.event, SessionEvent::TurnFiles(_)) {
+            DisplayMode::Collapsed
+        } else {
+            DisplayMode::Expanded
+        }
     }
 
     fn has_bullet(&self, ctx: &BlockContext) -> bool {
@@ -747,8 +768,81 @@ impl BlockContent for SessionEventBlock {
     }
 
     fn is_groupable(&self) -> bool {
-        true
+        // The file card must stay on screen. Grouping would fold it into a "N more" run.
+        !matches!(self.event, SessionEvent::TurnFiles(_))
     }
+}
+
+fn turn_files_expandable(event: &SessionEvent) -> bool {
+    match event {
+        SessionEvent::TurnFiles(note) => note
+            .files
+            .iter()
+            .any(|file| file.kind == "text" && !file.diff.is_empty()),
+        _ => false,
+    }
+}
+
+/// Collapsed: one linked path per file, with a green `+` and red `-` brief for text.
+/// Expanded: the same rows, plus the capped diff under each text file.
+fn turn_files_output(
+    ctx: &BlockContext,
+    note: &supercharge_shell::session::coding_loop::TurnFilesNote,
+) -> BlockOutput {
+    let theme = Theme::current();
+    let expanded = ctx.mode != DisplayMode::Collapsed;
+    let cwd = Path::new(&note.cwd);
+    let mut lines = vec![BlockLine::styled(Line::from(Span::styled(
+        note.lead.clone(),
+        theme.muted(),
+    )))];
+    for file in &note.files {
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled(
+                file.path.clone(),
+                Style::default()
+                    .fg(theme.link_fg)
+                    .add_modifier(Modifier::UNDERLINED),
+            ),
+        ];
+        if file.kind == "text" && (file.added > 0 || file.removed > 0) {
+            spans.push(Span::styled(
+                format!(" +{}", file.added),
+                Style::default().fg(theme.diff_insert_fg),
+            ));
+            spans.push(Span::styled(
+                format!(" -{}", file.removed),
+                Style::default().fg(theme.diff_delete_fg),
+            ));
+        }
+        let mut row = BlockLine::styled(Line::from(spans));
+        if file.kind != "dir" {
+            row.link_target = Some(crate::render::osc8::LinkTarget::File(Arc::from(
+                cwd.join(&file.path).as_path(),
+            )));
+        }
+        lines.push(row);
+        if expanded && file.kind == "text" {
+            for raw in file.diff.lines() {
+                let style = if raw.starts_with('+') {
+                    Style::default().fg(theme.diff_insert_fg)
+                } else if raw.starts_with('-') {
+                    Style::default().fg(theme.diff_delete_fg)
+                } else {
+                    theme.muted()
+                };
+                lines.push(BlockLine::styled(Line::from(Span::styled(
+                    format!("    {raw}"),
+                    style,
+                ))));
+            }
+        }
+    }
+    if let Some(max_lines) = ctx.max_lines {
+        lines.truncate(max_lines as usize);
+    }
+    BlockOutput { lines }
 }
 
 #[cfg(test)]

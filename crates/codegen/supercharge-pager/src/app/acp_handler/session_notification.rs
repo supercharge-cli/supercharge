@@ -907,7 +907,15 @@ pub(super) fn handle_session_notification_with_origin(
             }
             tracing::debug!("Hook annotation: {message}");
             let event = match kind {
-                HookAnnotationKind::Note => SessionEvent::HookAnnotation { message },
+                HookAnnotationKind::Note => {
+                    if let Some(note) =
+                        supercharge_shell::session::coding_loop::parse_turn_files_note(&message)
+                    {
+                        SessionEvent::TurnFiles(note)
+                    } else {
+                        SessionEvent::HookAnnotation { message }
+                    }
+                }
                 HookAnnotationKind::ToolOutcome => SessionEvent::HookOutcome { message },
             };
             agent
