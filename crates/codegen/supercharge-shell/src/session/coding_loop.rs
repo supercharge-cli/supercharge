@@ -91,7 +91,11 @@ struct FilePreimage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum UndoRecord {
-    Commit { cwd: PathBuf },
+    Commit {
+        cwd: PathBuf,
+        #[serde(default)]
+        files: Vec<FilePreimage>,
+    },
     Files { cwd: PathBuf, files: Vec<FilePreimage> },
 }
 
@@ -153,7 +157,10 @@ pub fn finish_turn(home: &Path, files: &[(String, Option<String>)]) -> Option<St
     }
     if arm.clean && git_ok(&arm.cwd, &["add", "-A"]) {
         if git_ok(&arm.cwd, &["commit", "-m", &arm.prompt_line]) {
-            let record = UndoRecord::Commit { cwd: arm.cwd.clone() };
+            let record = UndoRecord::Commit {
+                cwd: arm.cwd.clone(),
+                files: preimages(&arm.cwd, files),
+            };
             if let Ok(bytes) = serde_json::to_vec(&record) {
                 let _ = fs::write(undo_path(home), bytes);
             }
@@ -163,14 +170,7 @@ pub fn finish_turn(home: &Path, files: &[(String, Option<String>)]) -> Option<St
         // Leave the worktree edits in place when commit cannot run (for example no git identity).
         let _ = git_ok(&arm.cwd, &["reset"]);
     }
-    let safe: Vec<FilePreimage> = files
-        .iter()
-        .filter(|(path, _)| is_safe_rel(path))
-        .map(|(path, content)| FilePreimage {
-            path: path.clone(),
-            content: content.clone(),
-        })
-        .collect();
+    let safe = preimages(&arm.cwd, files);
     let saved = !safe.is_empty();
     if saved {
         let record = UndoRecord::Files {
@@ -194,19 +194,81 @@ pub fn finish_turn(home: &Path, files: &[(String, Option<String>)]) -> Option<St
     Some(format!("{lead}\n{stat}"))
 }
 
+fn preimages(cwd: &Path, files: &[(String, Option<String>)]) -> Vec<FilePreimage> {
+    files
+        .iter()
+        .filter_map(|(path, content)| {
+            let path = path_inside_cwd(cwd, path)?;
+            Some(FilePreimage {
+                path,
+                content: content.clone(),
+            })
+        })
+        .collect()
+}
+
+fn write_preimages(cwd: &Path, files: &[FilePreimage]) -> Result<(), String> {
+    for file in files {
+        if !is_safe_rel(&file.path) {
+            continue;
+        }
+        let path = cwd.join(&file.path);
+        match &file.content {
+            Some(text) => {
+                if let Some(parent) = path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&path, text).map_err(|e| e.to_string())?;
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_safe_rel(path: &str) -> bool {
     let p = Path::new(path);
     !p.is_absolute() && !path.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Keep a relative path, or an absolute path that sits inside `cwd`.
+fn path_inside_cwd(cwd: &Path, path: &str) -> Option<String> {
+    if is_safe_rel(path) {
+        return Some(path.to_string());
+    }
+    let abs = Path::new(path);
+    if !abs.is_absolute() {
+        return None;
+    }
+    let rel = abs.strip_prefix(cwd).ok()?;
+    let text = rel.to_string_lossy();
+    if text.is_empty() || !is_safe_rel(&text) {
+        return None;
+    }
+    Some(text.into_owned())
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 
 pub fn undo(home: &Path, cwd: &Path) -> Result<String, String> {
     let bytes = fs::read(undo_path(home)).map_err(|_| "Nothing to undo.".to_string())?;
     let record: UndoRecord = serde_json::from_slice(&bytes).map_err(|_| "Nothing to undo.".to_string())?;
     match record {
-        UndoRecord::Commit { cwd: saved } => {
-            if saved != cwd {
+        UndoRecord::Commit { cwd: saved, files } => {
+            if !same_dir(&saved, cwd) {
                 return Err("The saved turn is for a different directory.".into());
             }
+            let cwd = &saved;
             let subject = git(cwd, &["log", "-1", "--format=%s"]).ok_or("This folder is not a git repo.")?;
             if !subject.starts_with("supercharge:") {
                 return Err("HEAD is not the supercharge turn commit. Refusing to reset.".into());
@@ -218,30 +280,15 @@ pub fn undo(home: &Path, cwd: &Path) -> Result<String, String> {
             if !git_ok(cwd, &["reset", "--hard", "HEAD~1"]) {
                 return Err("git reset failed.".into());
             }
+            write_preimages(cwd, &files)?;
             let _ = fs::remove_file(undo_path(home));
             Ok("Restored the repo to the commit before the last turn.".into())
         }
         UndoRecord::Files { cwd: saved, files } => {
-            if saved != cwd {
+            if !same_dir(&saved, cwd) {
                 return Err("The saved turn is for a different directory.".into());
             }
-            for file in files {
-                if !is_safe_rel(&file.path) {
-                    continue;
-                }
-                let path = cwd.join(&file.path);
-                match &file.content {
-                    Some(text) => {
-                        if let Some(parent) = path.parent() {
-                            let _ = fs::create_dir_all(parent);
-                        }
-                        fs::write(&path, text).map_err(|e| e.to_string())?;
-                    }
-                    None => {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
-            }
+            write_preimages(&saved, &files)?;
             let _ = fs::remove_file(undo_path(home));
             Ok("Restored the files from before the last turn.".into())
         }
@@ -295,5 +342,47 @@ mod tests {
         let text = crate::session::plan_mode::plan_mode_exit_reminder_template();
         assert!(text.contains("Implement the plan file"));
         assert!(text.contains("Do not rewrite the plan"));
+    }
+
+    #[test]
+    fn undo_writes_back_an_absolute_path_inside_the_repo() {
+        let root = std::env::temp_dir().join(format!("supercharge-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let file = root.join("note.txt");
+        fs::write(&file, "before\n").unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["add", "note.txt"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-m", "base"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(&file, "dirty\n").unwrap();
+        arm_turn(&home, &root, "edit the note");
+        fs::write(&file, "edited\n").unwrap();
+        finish_turn(&home, &[(file.display().to_string(), Some("dirty\n".into()))]);
+        undo(&home, &root).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "dirty\n");
+        let _ = fs::remove_dir_all(&root);
     }
 }

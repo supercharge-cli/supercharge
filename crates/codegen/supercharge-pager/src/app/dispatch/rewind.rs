@@ -245,7 +245,7 @@ pub(super) fn dispatch_rewind_confirm(app: &mut AppView, target: usize) -> Vec<E
         .map(|s| s.anchor_entry_idx)
         .unwrap_or(0);
     let draft = agent.rewind_state.take().and_then(|s| s.stashed_draft);
-    enter_executing(agent, id, target, anchor, draft)
+    enter_executing(agent, id, target, anchor, draft, false)
 }
 
 /// "Yes, and don't ask again": quiet-persist confirm-before-rewind off, then execute.
@@ -301,6 +301,7 @@ fn enter_executing(
     target: usize,
     anchor: usize,
     draft: Option<StashedPrompt>,
+    restore_files: bool,
 ) -> Vec<Effect> {
     let Some(session_id) = agent.session.session_id.clone() else {
         if let Some(d) = draft {
@@ -323,7 +324,51 @@ fn enter_executing(
         agent_id,
         session_id,
         target_prompt_index: target,
+        restore_files,
     }]
+}
+
+/// `/undo`: put the edited files back, then drop the last turn from the conversation.
+pub(super) fn dispatch_undo_last_turn(app: &mut AppView) -> Vec<Effect> {
+    let file_result = supercharge_shell::session::coding_loop::undo(
+        &supercharge_dirs::supercharge_home(),
+        std::path::Path::new(&app.cwd),
+    );
+    let ActiveView::Agent(id) = app.active_view else {
+        app.show_toast(&file_result.unwrap_or_else(|message| message));
+        return vec![];
+    };
+    if let Err(message) = &file_result
+        && message != "Nothing to undo."
+    {
+        app.show_toast(message);
+    }
+    let plan = app.agents.get(&id).map(|agent| {
+        let target = agent
+            .scrollback
+            .len()
+            .checked_sub(1)
+            .and_then(|idx| shell_prompt_index_at(&agent.scrollback, idx));
+        let anchor = target
+            .and_then(|target| find_user_prompt_entry_for_shell_index(&agent.scrollback, target))
+            .unwrap_or(0);
+        (agent.session.session_id.clone(), target, anchor)
+    });
+    match plan {
+        Some((Some(_session_id), Some(target), anchor)) => {
+            let Some(agent) = app.agents.get_mut(&id) else {
+                return vec![];
+            };
+            enter_executing(agent, id, target, anchor, None, true)
+        }
+        _ => {
+            if file_result.is_ok() || matches!(&file_result, Err(message) if message == "Nothing to undo.")
+            {
+                app.show_toast(&file_result.unwrap_or_else(|message| message));
+            }
+            vec![]
+        }
+    }
 }
 
 /// When `confirm` is true, open the confirm dialog for any target; otherwise execute immediately.
@@ -349,7 +394,7 @@ fn begin_rewind(
         });
         return vec![];
     }
-    enter_executing(agent, agent_id, target, anchor, draft)
+    enter_executing(agent, agent_id, target, anchor, draft, false)
 }
 
 pub(super) fn dispatch_inline_edit_submit(app: &mut AppView) -> Vec<Effect> {

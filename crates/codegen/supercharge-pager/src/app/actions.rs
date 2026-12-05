@@ -2305,6 +2305,9 @@ pub enum Effect {
         agent_id: AgentId,
         session_id: acp::SessionId,
         target_prompt_index: usize,
+        /// `true` for `/undo`: roll back the conversation and write the saved file contents.
+        /// `/rewind` stays conversation-only.
+        restore_files: bool,
     },
     /// Fetch per-session token/cost via `x.ai/session/usage` (auth-agnostic).
     FetchSessionUsage {
