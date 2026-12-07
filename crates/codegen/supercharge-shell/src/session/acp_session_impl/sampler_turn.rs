@@ -2422,6 +2422,10 @@ fn resolve_configured_cutoff(
 mod tests;
 
 #[cfg(test)]
+#[path = "core_tools_tests.rs"]
+mod core_tools_tests;
+
+#[cfg(test)]
 mod stream_drain_tests {
     use super::{StreamDrainOutcome, error_after_stream_drain, stream_drain_outcome};
 

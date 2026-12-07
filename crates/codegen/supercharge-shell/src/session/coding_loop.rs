@@ -10,11 +10,19 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+/// Model-facing names, as the default agent registers them. The shell tool is
+/// `run_terminal_command` (see `bash_tool_config` in supercharge-agent), not `bash`;
+/// a name that does not match here silently removes that tool from every request.
+/// The `core_tools_match_the_default_registry` test keeps this list in step.
 pub const CORE_TOOLS: &[&str] = &[
     "read_file",
     "grep",
+    "list_dir",
     "search_replace",
-    "bash",
+    "run_terminal_command",
+    "get_command_or_subagent_output",
+    "kill_command_or_subagent",
+    "spawn_subagent",
     "ask_user_question",
     "enter_plan_mode",
     "exit_plan_mode",
@@ -56,13 +64,10 @@ pub fn write_profile(home: &Path, profile: ToolProfile) -> std::io::Result<()> {
     fs::write(profile_path(home), word)
 }
 
-/// A missing file means core, unless this session already has MCP servers.
-pub fn resolve_profile(home: &Path, mcp_configured: bool) -> ToolProfile {
-    read_profile(home).unwrap_or(if mcp_configured {
-        ToolProfile::Full
-    } else {
-        ToolProfile::Core
-    })
+/// A missing file means the full tool list, so every tool reaches the model.
+/// The core list is opt-in through `/tools core`.
+pub fn resolve_profile(home: &Path, _mcp_configured: bool) -> ToolProfile {
+    read_profile(home).unwrap_or(ToolProfile::Full)
 }
 
 pub fn commit_message(prompt: &str) -> String {
@@ -96,7 +101,10 @@ enum UndoRecord {
         #[serde(default)]
         files: Vec<FilePreimage>,
     },
-    Files { cwd: PathBuf, files: Vec<FilePreimage> },
+    Files {
+        cwd: PathBuf,
+        files: Vec<FilePreimage>,
+    },
 }
 
 fn arm_path(home: &Path) -> PathBuf {
@@ -108,7 +116,11 @@ fn undo_path(home: &Path) -> PathBuf {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).current_dir(cwd).output().ok()?;
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -129,7 +141,9 @@ pub fn arm_turn(home: &Path, cwd: &Path, prompt: &str) {
         let _ = fs::remove_file(arm_path(home));
         return;
     };
-    let clean = git(cwd, &["status", "--porcelain"]).unwrap_or_default().is_empty();
+    let clean = git(cwd, &["status", "--porcelain"])
+        .unwrap_or_default()
+        .is_empty();
     let arm = TurnArm {
         cwd: cwd.to_path_buf(),
         head,
@@ -530,18 +544,22 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 pub fn undo(home: &Path, cwd: &Path) -> Result<String, String> {
     let bytes = fs::read(undo_path(home)).map_err(|_| "Nothing to undo.".to_string())?;
-    let record: UndoRecord = serde_json::from_slice(&bytes).map_err(|_| "Nothing to undo.".to_string())?;
+    let record: UndoRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "Nothing to undo.".to_string())?;
     match record {
         UndoRecord::Commit { cwd: saved, files } => {
             if !same_dir(&saved, cwd) {
                 return Err("The saved turn is for a different directory.".into());
             }
             let cwd = &saved;
-            let subject = git(cwd, &["log", "-1", "--format=%s"]).ok_or("This folder is not a git repo.")?;
+            let subject =
+                git(cwd, &["log", "-1", "--format=%s"]).ok_or("This folder is not a git repo.")?;
             if !subject.starts_with("supercharge:") {
                 return Err("HEAD is not the supercharge turn commit. Refusing to reset.".into());
             }
-            let clean = git(cwd, &["status", "--porcelain"]).unwrap_or_default().is_empty();
+            let clean = git(cwd, &["status", "--porcelain"])
+                .unwrap_or_default()
+                .is_empty();
             if !clean {
                 return Err("The worktree changed after that commit. Refusing to reset.".into());
             }
@@ -594,13 +612,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_profile_follows_mcp() {
+    fn missing_profile_means_full_and_core_is_opt_in() {
         let dir = std::env::temp_dir().join(format!("sc-profile-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(resolve_profile(&dir, false), ToolProfile::Core);
+        assert_eq!(resolve_profile(&dir, false), ToolProfile::Full);
         assert_eq!(resolve_profile(&dir, true), ToolProfile::Full);
         write_profile(&dir, ToolProfile::Core).unwrap();
+        assert_eq!(resolve_profile(&dir, false), ToolProfile::Core);
         assert_eq!(resolve_profile(&dir, true), ToolProfile::Core);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -623,7 +642,8 @@ mod tests {
         assert!(is_non_text_name(Path::new("public/docs/shot.webp")));
         assert!(is_non_text_name(Path::new("a.PNG")));
         assert!(!is_non_text_name(Path::new("notes.md")));
-        let body = cap_diff_body("diff --git a/n b/n\n+++ b/n\n@@ -1 +1,2 @@\n keep\n+added\n-gone\n");
+        let body =
+            cap_diff_body("diff --git a/n b/n\n+++ b/n\n@@ -1 +1,2 @@\n keep\n+added\n-gone\n");
         assert!(body.contains("+added"));
         assert!(body.contains("-gone"));
         assert!(!body.contains("diff --git"));
@@ -674,7 +694,15 @@ mod tests {
         );
         assert!(
             Command::new("git")
-                .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-m", "base"])
+                .args([
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "user.name=t",
+                    "commit",
+                    "-m",
+                    "base"
+                ])
                 .current_dir(&root)
                 .status()
                 .unwrap()
@@ -683,7 +711,10 @@ mod tests {
         fs::write(&file, "dirty\n").unwrap();
         arm_turn(&home, &root, "edit the note");
         fs::write(&file, "edited\n").unwrap();
-        finish_turn(&home, &[(file.display().to_string(), Some("dirty\n".into()))]);
+        finish_turn(
+            &home,
+            &[(file.display().to_string(), Some("dirty\n".into()))],
+        );
         undo(&home, &root).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "dirty\n");
         let _ = fs::remove_dir_all(&root);

@@ -41,10 +41,12 @@ impl SlashCommand for ToolsCommand {
             }
         };
         let line = match profile {
-            Some(ToolProfile::Core) | None => {
+            Some(ToolProfile::Core) => {
                 "Tool list: core (read, search, edit, shell). /tools full restores every tool."
             }
-            Some(ToolProfile::Full) => "Tool list: full. /tools core keeps read, search, edit, and shell.",
+            Some(ToolProfile::Full) | None => {
+                "Tool list: full. /tools core keeps read, search, edit, and shell."
+            }
         };
         CommandResult::Message(line.to_string())
     }
