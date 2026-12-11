@@ -423,6 +423,9 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
                                 excluded_domains: None,
                                 exa_api_key: None,
                                 linkup_api_key: None,
+                                supercharge_api_key: None,
+                                supercharge_base_url: None,
+                                provider_keys: Default::default(),
                             },
                             AppBuilderDeployerConfig::default(),
                         )

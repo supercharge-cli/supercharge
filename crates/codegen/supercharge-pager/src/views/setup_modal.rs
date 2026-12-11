@@ -972,6 +972,12 @@ fn pick_format_or_api_key(state: &mut SetupModalState) {
         enter_api_key_step(state);
         return;
     }
+    // Built-in providers already name their wire format. Only Custom and `/format` ask.
+    if !state.format_only && state.provider_id != CUSTOM_PROVIDER_ID {
+        state.selected = 0;
+        enter_api_key_step(state);
+        return;
+    }
     state.selected = API_FORMATS
         .iter()
         .position(|(format, _)| *format == state.format)
@@ -2243,16 +2249,10 @@ mod tests {
             handle_setup_key(&mut state, &enter()),
             SetupOutcome::Changed
         ));
-        assert!(matches!(state.step, SetupStep::PickFormat));
-        assert_eq!(state.format, SetupWireFormat::Openai);
-        assert_eq!(state.selected, 0);
-        assert!(matches!(
-            handle_setup_key(&mut state, &enter()),
-            SetupOutcome::Changed
-        ));
         assert!(matches!(state.step, SetupStep::ApiKey));
-        assert_eq!(state.provider_id, "pollinations");
-        assert_eq!(state.base_url.text(), "https://gen.pollinations.ai/v1");
+        assert_eq!(state.format, SetupWireFormat::Openai);
+        assert_eq!(state.provider_id, "supercharge");
+        assert_eq!(state.base_url.text(), "https://api.superchargeai.in/v1");
     }
 
     #[test]

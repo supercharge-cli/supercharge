@@ -530,6 +530,9 @@ pub(crate) async fn spawn_session_actor(
                     .and_then(|o| o.excluded_domains.clone()),
                 exa_api_key: None,
                 linkup_api_key: None,
+                supercharge_api_key: None,
+                supercharge_base_url: None,
+                provider_keys: Default::default(),
             }
         } else {
             tracing::warn!("web_search disabled: resolved config has no API key");
@@ -542,18 +545,33 @@ pub(crate) async fn spawn_session_actor(
     let web_search_config = if disable_web_search {
         web_search_config
     } else {
-        let (exa_api_key, linkup_api_key) = crate::util::config::resolve_web_search_provider_keys();
-        web_search_config.with_search_providers(
-            false,
-            exa_api_key,
-            linkup_api_key,
-            web_search_domains
-                .as_ref()
-                .and_then(|o| o.allowed_domains.clone()),
-            web_search_domains
-                .as_ref()
-                .and_then(|o| o.excluded_domains.clone()),
-        )
+        let provider_keys = crate::util::config::resolve_web_search_provider_keys();
+        let key_of = |id: &str| {
+            provider_keys
+                .iter()
+                .find(|(name, _)| *name == id)
+                .and_then(|(_, key)| key.clone())
+        };
+        web_search_config
+            .with_search_providers(
+                false,
+                key_of("exa"),
+                key_of("linkup"),
+                web_search_domains
+                    .as_ref()
+                    .and_then(|o| o.allowed_domains.clone()),
+                web_search_domains
+                    .as_ref()
+                    .and_then(|o| o.excluded_domains.clone()),
+            )
+            .with_named_search_keys([
+                ("nimble", key_of("nimble")),
+                ("tavily", key_of("tavily")),
+                ("brave", key_of("brave")),
+                ("serper", key_of("serper")),
+            ])
+            .with_supercharge_key(key_of("supercharge"))
+            .with_supercharge_account(&sampling_config.base_url, sampling_config.api_key.clone())
     };
     drop(web_search_config_span);
     // Per-request inline-image ceiling from `[images] max_per_request`.

@@ -433,6 +433,11 @@ pub(crate) fn resolve_ask_user_question_params_from_disk(
 pub const WEB_SEARCH_DOMAIN_CONFIG_PATHS: &[&str] = &[
     "toolset.web_search.allowed_domains",
     "toolset.web_search.excluded_domains",
+    "toolset.web_search.supercharge_api_key",
+    "toolset.web_search.nimble_api_key",
+    "toolset.web_search.tavily_api_key",
+    "toolset.web_search.brave_api_key",
+    "toolset.web_search.serper_api_key",
     "toolset.web_search.exa_api_key",
     "toolset.web_search.linkup_api_key",
 ];
@@ -514,28 +519,27 @@ fn env_key(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// Exa and Linkup keys from `[toolset.web_search]`, with `EXA_API_KEY` and `LINKUP_API_KEY` overriding.
-/// Values are not logged.
-pub(crate) fn resolve_web_search_provider_keys() -> (Option<String>, Option<String>) {
+/// Search-provider keys from `[toolset.web_search]`, with the matching env var overriding.
+/// Values are not logged. Order matches [`crate::agent::search_setup::SEARCH_PROVIDERS`].
+pub(crate) fn resolve_web_search_provider_keys() -> Vec<(&'static str, Option<String>)> {
     let section = crate::config::load_effective_config().ok().and_then(|effective| {
         effective
             .get("toolset")
             .and_then(|toolset| toolset.get("web_search"))
             .cloned()
     });
-    let config_exa = section
-        .as_ref()
-        .and_then(|s| read_provider_key(s, "exa_api_key"));
-    let config_linkup = section
-        .as_ref()
-        .and_then(|s| read_provider_key(s, "linkup_api_key"));
-    (
-        merge_provider_key(env_key("EXA_API_KEY").as_deref(), config_exa.as_deref()),
-        merge_provider_key(
-            env_key("LINKUP_API_KEY").as_deref(),
-            config_linkup.as_deref(),
-        ),
-    )
+    crate::agent::search_setup::SEARCH_PROVIDERS
+        .iter()
+        .map(|spec| {
+            let configured = section
+                .as_ref()
+                .and_then(|s| read_provider_key(s, spec.config_key));
+            (
+                spec.id,
+                merge_provider_key(env_key(spec.env_key).as_deref(), configured.as_deref()),
+            )
+        })
+        .collect()
 }
 
 /// Layer precedence and the allow/exclude atomicity are handled **upstream** by `ConfigLayers`: per-layer normalization couples the two keys, then the normal `deep_merge_toml` picks the whole policy from the winning layer.

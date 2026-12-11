@@ -1,4 +1,4 @@
-//! `/search_setup` wizard: Exa and Linkup keys plus the domain policy.
+//! `/search_setup` wizard: search API keys plus the domain policy.
 //!
 //! Saved keys are never shown back; a blank field keeps the saved key, and turning a provider
 //! off in the first step clears it.
@@ -11,7 +11,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use unicode_width::UnicodeWidthStr;
 
-use supercharge_shell::agent::search_setup::{WebSearchSetup, load_existing_web_search_setup};
+use supercharge_shell::agent::search_setup::{
+    SEARCH_PROVIDERS, WebSearchSetup, load_existing_web_search_setup,
+};
 
 use crate::input::line_editor::{LineEditOutcome, LineEditor};
 use crate::theme::Theme;
@@ -24,8 +26,7 @@ pub const MODAL_TITLE: &str = "Web search setup";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchSetupStep {
     PickProviders,
-    ExaKey,
-    LinkupKey,
+    Key(usize),
     PickDomainPolicy,
     Domains,
 }
@@ -55,13 +56,9 @@ const POLICY_ROWS: [(DomainPolicy, &str, &str); 3] = [
 pub struct SearchSetupState {
     pub window: ModalWindowState,
     pub step: SearchSetupStep,
-    pub exa_enabled: bool,
-    pub linkup_enabled: bool,
-    /// Keys already on disk, kept unless the field is replaced.
-    exa_saved: Option<String>,
-    linkup_saved: Option<String>,
-    pub exa_key: LineEditor,
-    pub linkup_key: LineEditor,
+    enabled: Vec<bool>,
+    saved: Vec<Option<String>>,
+    keys: Vec<LineEditor>,
     pub policy: DomainPolicy,
     pub domains: LineEditor,
     pub selected: usize,
@@ -91,15 +88,20 @@ impl SearchSetupState {
             .or_else(|| saved.excluded_domains.clone())
             .unwrap_or_default();
         domains.set_text(listed.join(", "));
+        let saved_keys: Vec<Option<String>> = SEARCH_PROVIDERS
+            .iter()
+            .map(|spec| saved.key(spec.config_key).cloned())
+            .collect();
+        let enabled = saved_keys.iter().map(|key| key.is_some()).collect();
         Self {
             window: ModalWindowState::default(),
             step: SearchSetupStep::PickProviders,
-            exa_enabled: saved.exa_api_key.is_some(),
-            linkup_enabled: saved.linkup_api_key.is_some(),
-            exa_saved: saved.exa_api_key,
-            linkup_saved: saved.linkup_api_key,
-            exa_key: LineEditor::default(),
-            linkup_key: LineEditor::default(),
+            enabled,
+            saved: saved_keys,
+            keys: SEARCH_PROVIDERS
+                .iter()
+                .map(|_| LineEditor::default())
+                .collect(),
             policy,
             domains,
             selected: 0,
@@ -108,7 +110,16 @@ impl SearchSetupState {
     }
 
     fn has_any_saved_key(&self) -> bool {
-        self.exa_saved.is_some() || self.linkup_saved.is_some()
+        self.saved.iter().any(|key| key.is_some())
+    }
+
+    fn next_enabled(&self, after: Option<usize>) -> Option<usize> {
+        let start = after.map(|index| index + 1).unwrap_or(0);
+        (start..self.enabled.len()).find(|index| self.enabled[*index])
+    }
+
+    fn previous_enabled(&self, before: usize) -> Option<usize> {
+        (0..before).rev().find(|index| self.enabled[*index])
     }
 
     fn masked(key: &Option<String>) -> String {
@@ -142,25 +153,30 @@ impl SearchSetupState {
             }
         };
         let listed = supercharge_shell::agent::search_setup::parse_domains(self.domains.text());
-        WebSearchSetup {
-            exa_api_key: key(self.exa_enabled, &self.exa_key, &self.exa_saved),
-            linkup_api_key: key(self.linkup_enabled, &self.linkup_key, &self.linkup_saved),
-            allowed_domains: (self.policy == DomainPolicy::Allow).then_some(listed.clone()),
-            excluded_domains: (self.policy == DomainPolicy::Block).then_some(listed),
+        let mut setup = WebSearchSetup::default();
+        for (index, spec) in SEARCH_PROVIDERS.iter().enumerate() {
+            setup.set_key(
+                spec.config_key,
+                key(self.enabled[index], &self.keys[index], &self.saved[index]),
+            );
         }
+        setup.allowed_domains = (self.policy == DomainPolicy::Allow).then_some(listed.clone());
+        setup.excluded_domains = (self.policy == DomainPolicy::Block).then_some(listed);
+        setup
     }
 
     fn next_step(&mut self) {
         self.error = None;
         self.selected = 0;
         self.step = match self.step {
-            SearchSetupStep::PickProviders if self.exa_enabled => SearchSetupStep::ExaKey,
-            SearchSetupStep::PickProviders if self.linkup_enabled => SearchSetupStep::LinkupKey,
-            SearchSetupStep::PickProviders => SearchSetupStep::PickDomainPolicy,
-            SearchSetupStep::ExaKey if self.linkup_enabled => SearchSetupStep::LinkupKey,
-            SearchSetupStep::ExaKey | SearchSetupStep::LinkupKey => {
-                SearchSetupStep::PickDomainPolicy
-            }
+            SearchSetupStep::PickProviders => self
+                .next_enabled(None)
+                .map(SearchSetupStep::Key)
+                .unwrap_or(SearchSetupStep::PickDomainPolicy),
+            SearchSetupStep::Key(index) => self
+                .next_enabled(Some(index))
+                .map(SearchSetupStep::Key)
+                .unwrap_or(SearchSetupStep::PickDomainPolicy),
             SearchSetupStep::PickDomainPolicy | SearchSetupStep::Domains => {
                 SearchSetupStep::Domains
             }
@@ -172,12 +188,16 @@ impl SearchSetupState {
         self.selected = 0;
         self.step = match self.step {
             SearchSetupStep::PickProviders => return false,
-            SearchSetupStep::ExaKey => SearchSetupStep::PickProviders,
-            SearchSetupStep::LinkupKey if self.exa_enabled => SearchSetupStep::ExaKey,
-            SearchSetupStep::LinkupKey => SearchSetupStep::PickProviders,
-            SearchSetupStep::PickDomainPolicy if self.linkup_enabled => SearchSetupStep::LinkupKey,
-            SearchSetupStep::PickDomainPolicy if self.exa_enabled => SearchSetupStep::ExaKey,
-            SearchSetupStep::PickDomainPolicy => SearchSetupStep::PickProviders,
+            SearchSetupStep::Key(index) => self
+                .previous_enabled(index)
+                .map(SearchSetupStep::Key)
+                .unwrap_or(SearchSetupStep::PickProviders),
+            SearchSetupStep::PickDomainPolicy => self
+                .enabled
+                .iter()
+                .rposition(|on| *on)
+                .map(SearchSetupStep::Key)
+                .unwrap_or(SearchSetupStep::PickProviders),
             SearchSetupStep::Domains => SearchSetupStep::PickDomainPolicy,
         };
         true
@@ -199,16 +219,14 @@ pub fn handle_search_setup_key(state: &mut SearchSetupState, key: &KeyEvent) -> 
     match state.step {
         SearchSetupStep::PickProviders => handle_pick_providers(state, key),
         SearchSetupStep::PickDomainPolicy => handle_pick_policy(state, key),
-        SearchSetupStep::ExaKey => handle_key_step(state, key, SearchSetupStep::ExaKey),
-        SearchSetupStep::LinkupKey => handle_key_step(state, key, SearchSetupStep::LinkupKey),
+        SearchSetupStep::Key(index) => handle_key_step(state, key, index),
         SearchSetupStep::Domains => handle_domains(state, key),
     }
 }
 
 pub fn handle_search_setup_paste(state: &mut SearchSetupState, text: &str) -> SearchSetupOutcome {
     let editor = match state.step {
-        SearchSetupStep::ExaKey => &mut state.exa_key,
-        SearchSetupStep::LinkupKey => &mut state.linkup_key,
+        SearchSetupStep::Key(index) => &mut state.keys[index],
         SearchSetupStep::Domains => &mut state.domains,
         SearchSetupStep::PickProviders | SearchSetupStep::PickDomainPolicy => {
             return SearchSetupOutcome::Unchanged;
@@ -228,19 +246,17 @@ fn handle_pick_providers(state: &mut SearchSetupState, key: &KeyEvent) -> Search
             SearchSetupOutcome::Changed
         }
         KeyCode::Down => {
-            state.selected = (state.selected + 1).min(1);
+            state.selected = (state.selected + 1).min(SEARCH_PROVIDERS.len().saturating_sub(1));
             SearchSetupOutcome::Changed
         }
         KeyCode::Char(' ') => {
-            if state.selected == 0 {
-                state.exa_enabled = !state.exa_enabled;
-            } else {
-                state.linkup_enabled = !state.linkup_enabled;
+            if let Some(enabled) = state.enabled.get_mut(state.selected) {
+                *enabled = !*enabled;
             }
             SearchSetupOutcome::Changed
         }
         KeyCode::Enter => {
-            if !state.exa_enabled && !state.linkup_enabled && !state.has_any_saved_key() {
+            if !state.enabled.iter().any(|on| *on) && !state.has_any_saved_key() {
                 state.error = Some(
                     "Select at least one provider, or Esc to leave search on the model backend."
                         .to_owned(),
@@ -293,7 +309,7 @@ fn handle_pick_policy(state: &mut SearchSetupState, key: &KeyEvent) -> SearchSet
 fn handle_key_step(
     state: &mut SearchSetupState,
     key: &KeyEvent,
-    step: SearchSetupStep,
+    index: usize,
 ) -> SearchSetupOutcome {
     match key.code {
         KeyCode::Esc => {
@@ -306,11 +322,7 @@ fn handle_key_step(
         }
         _ => {}
     }
-    let editor = if step == SearchSetupStep::ExaKey {
-        &mut state.exa_key
-    } else {
-        &mut state.linkup_key
-    };
+    let editor = &mut state.keys[index];
     match editor.handle_key(key) {
         LineEditOutcome::Unhandled => SearchSetupOutcome::Unchanged,
         _ => SearchSetupOutcome::Changed,
@@ -347,8 +359,10 @@ pub fn render_search_setup_modal(buf: &mut Buffer, area: Rect, state: &mut Searc
     let shortcuts = shortcuts_for(&state.step);
     let title = match state.step {
         SearchSetupStep::PickProviders => format!("{MODAL_TITLE}  ·  providers"),
-        SearchSetupStep::ExaKey => format!("{MODAL_TITLE}  ·  Exa key"),
-        SearchSetupStep::LinkupKey => format!("{MODAL_TITLE}  ·  Linkup key"),
+        SearchSetupStep::Key(index) => format!(
+            "{MODAL_TITLE}  ·  {} key",
+            SEARCH_PROVIDERS.get(index).map(|spec| spec.name).unwrap_or("provider")
+        ),
         SearchSetupStep::PickDomainPolicy => format!("{MODAL_TITLE}  ·  domain policy"),
         SearchSetupStep::Domains => format!("{MODAL_TITLE}  ·  domains"),
     };
@@ -366,23 +380,23 @@ pub fn render_search_setup_modal(buf: &mut Buffer, area: Rect, state: &mut Searc
     let inner = content.content;
     match state.step {
         SearchSetupStep::PickProviders => {
+            let rows: Vec<(bool, &str, &str)> = SEARCH_PROVIDERS
+                .iter()
+                .enumerate()
+                .map(|(index, spec)| {
+                    (
+                        state.enabled.get(index).copied().unwrap_or(false),
+                        spec.name,
+                        spec.hint,
+                    )
+                })
+                .collect();
             render_rows(
                 buf,
                 inner,
                 &theme,
                 state.selected,
-                &[
-                    (
-                        state.exa_enabled,
-                        "Exa",
-                        "primary search provider; also fetches full page text",
-                    ),
-                    (
-                        state.linkup_enabled,
-                        "Linkup",
-                        "fallback when Exa is unset or fails",
-                    ),
-                ],
+                &rows,
                 state.error.as_deref(),
                 "Space toggles · Enter continues",
             );
@@ -402,22 +416,24 @@ pub fn render_search_setup_modal(buf: &mut Buffer, area: Rect, state: &mut Searc
                 "Enter selects",
             );
         }
-        SearchSetupStep::ExaKey => render_key_step(
-            buf,
-            inner,
-            &theme,
-            "Paste the Exa API key from dashboard.exa.ai",
-            &SearchSetupState::masked(&state.exa_saved),
-            state.exa_key.text(),
-        ),
-        SearchSetupStep::LinkupKey => render_key_step(
-            buf,
-            inner,
-            &theme,
-            "Paste the Linkup API key from app.linkup.so",
-            &SearchSetupState::masked(&state.linkup_saved),
-            state.linkup_key.text(),
-        ),
+        SearchSetupStep::Key(index) => {
+            let spec = SEARCH_PROVIDERS.get(index);
+            let prompt = spec.map(|spec| spec.prompt).unwrap_or("Paste the API key");
+            let saved = state.saved.get(index).and_then(|key| key.as_ref());
+            let hint = if saved.is_some() {
+                SearchSetupState::masked(state.saved.get(index).unwrap_or(&None))
+            } else if index == 0 {
+                "Blank uses the Supercharge key from /setup".to_owned()
+            } else {
+                "Required for this provider".to_owned()
+            };
+            let value = state
+                .keys
+                .get(index)
+                .map(|editor| editor.text().to_owned())
+                .unwrap_or_default();
+            render_key_step(buf, inner, &theme, prompt, &hint, &value);
+        }
         SearchSetupStep::Domains => {
             let verb = if state.policy == DomainPolicy::Block {
                 "never search"
@@ -448,7 +464,7 @@ pub fn render_search_setup_modal(buf: &mut Buffer, area: Rect, state: &mut Searc
 fn shortcuts_for(step: &SearchSetupStep) -> Vec<Shortcut<'static>> {
     let (primary, secondary) = match step {
         SearchSetupStep::PickProviders => ("Enter continue", "Esc close"),
-        SearchSetupStep::ExaKey | SearchSetupStep::LinkupKey => ("Enter continue", "Esc back"),
+        SearchSetupStep::Key(_) => ("Enter continue", "Esc back"),
         SearchSetupStep::PickDomainPolicy => ("Enter select", "Esc back"),
         SearchSetupStep::Domains => ("Enter save", "Esc back"),
     };
@@ -604,57 +620,73 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    const EXA: usize = 4;
+
     fn fresh() -> SearchSetupState {
-        SearchSetupState::from_setup(WebSearchSetup {
-            exa_api_key: None,
-            linkup_api_key: None,
-            allowed_domains: None,
-            excluded_domains: None,
-        })
+        SearchSetupState::from_setup(WebSearchSetup::default())
+    }
+
+    #[test]
+    fn first_row_is_supercharge_then_nimble() {
+        assert_eq!(SEARCH_PROVIDERS[0].id, "supercharge");
+        assert_eq!(SEARCH_PROVIDERS[1].id, "nimble");
+        assert_eq!(SEARCH_PROVIDERS[EXA].id, "exa");
     }
 
     #[test]
     fn walking_the_wizard_writes_exa_key_and_allowlist() {
         let mut state = fresh();
         assert_eq!(state.step, SearchSetupStep::PickProviders);
-        // Enable Exa.
+        for _ in 0..EXA {
+            handle_search_setup_key(&mut state, &press(KeyCode::Down));
+        }
         handle_search_setup_key(&mut state, &press(KeyCode::Char(' ')));
-        assert!(state.exa_enabled);
+        assert!(state.enabled[EXA]);
         assert_eq!(
             handle_search_setup_key(&mut state, &press(KeyCode::Enter)),
             SearchSetupOutcome::Changed
         );
-        assert_eq!(state.step, SearchSetupStep::ExaKey);
+        assert_eq!(state.step, SearchSetupStep::Key(EXA));
         for ch in "exa-key".chars() {
             handle_search_setup_key(&mut state, &press(KeyCode::Char(ch)));
         }
-        assert_eq!(state.exa_key.text(), "exa-key");
+        assert_eq!(state.keys[EXA].text(), "exa-key");
         handle_search_setup_key(&mut state, &press(KeyCode::Enter));
         assert_eq!(state.step, SearchSetupStep::PickDomainPolicy);
-        // Allowlist is the second row.
         handle_search_setup_key(&mut state, &press(KeyCode::Down));
         handle_search_setup_key(&mut state, &press(KeyCode::Enter));
         assert_eq!(state.step, SearchSetupStep::Domains);
         state.domains.set_text("docs.rs, arxiv.org");
+        let SearchSetupOutcome::Save { setup } =
+            handle_search_setup_key(&mut state, &press(KeyCode::Enter))
+        else {
+            panic!("expected save");
+        };
+        assert_eq!(setup.exa_api_key.as_deref(), Some("exa-key"));
+        assert_eq!(setup.supercharge_api_key, None);
         assert_eq!(
-            handle_search_setup_key(&mut state, &press(KeyCode::Enter)),
-            SearchSetupOutcome::Save {
-                setup: WebSearchSetup {
-                    exa_api_key: Some("exa-key".into()),
-                    linkup_api_key: None,
-                    allowed_domains: Some(vec!["docs.rs".into(), "arxiv.org".into()]),
-                    excluded_domains: None,
-                }
-            }
+            setup.allowed_domains,
+            Some(vec!["docs.rs".into(), "arxiv.org".into()])
         );
+    }
+
+    #[test]
+    fn blank_supercharge_key_is_allowed() {
+        let mut state = fresh();
+        handle_search_setup_key(&mut state, &press(KeyCode::Char(' ')));
+        handle_search_setup_key(&mut state, &press(KeyCode::Enter));
+        assert_eq!(state.step, SearchSetupStep::Key(0));
+        handle_search_setup_key(&mut state, &press(KeyCode::Enter));
+        assert_eq!(state.step, SearchSetupStep::PickDomainPolicy);
+        assert_eq!(state.to_setup().supercharge_api_key, None);
     }
 
     #[test]
     fn blank_key_field_keeps_the_saved_key() {
         let mut state = fresh();
-        state.exa_saved = Some("saved-key".into());
-        state.exa_enabled = true;
-        state.step = SearchSetupStep::ExaKey;
+        state.saved[EXA] = Some("saved-key".into());
+        state.enabled[EXA] = true;
+        state.step = SearchSetupStep::Key(EXA);
         handle_search_setup_key(&mut state, &press(KeyCode::Enter));
         assert_eq!(state.step, SearchSetupStep::PickDomainPolicy);
         assert_eq!(state.to_setup().exa_api_key.as_deref(), Some("saved-key"));
@@ -663,13 +695,13 @@ mod tests {
     #[test]
     fn disabling_a_provider_clears_its_saved_key() {
         let mut state = fresh();
-        state.exa_saved = Some("saved-key".into());
-        state.exa_enabled = true;
-        state.linkup_enabled = true;
-        // Toggle Exa off on the first row.
+        state.saved[0] = Some("saved-key".into());
+        state.enabled[0] = true;
+        state.enabled[1] = true;
         handle_search_setup_key(&mut state, &press(KeyCode::Char(' ')));
-        assert!(!state.exa_enabled);
-        assert_eq!(state.to_setup().exa_api_key, None);
+        assert!(!state.enabled[0]);
+        assert_eq!(state.to_setup().supercharge_api_key, None);
+        assert!(state.enabled[1]);
     }
 
     #[test]
@@ -683,21 +715,17 @@ mod tests {
     #[test]
     fn no_domain_filter_saves_immediately() {
         let mut state = fresh();
-        state.exa_saved = Some("saved-key".into());
-        state.exa_enabled = true;
-        state.exa_key.set_text("saved-key");
+        state.saved[EXA] = Some("saved-key".into());
+        state.enabled[EXA] = true;
+        state.keys[EXA].set_text("saved-key");
         state.step = SearchSetupStep::PickDomainPolicy;
-        assert_eq!(
-            handle_search_setup_key(&mut state, &press(KeyCode::Enter)),
-            SearchSetupOutcome::Save {
-                setup: WebSearchSetup {
-                    exa_api_key: Some("saved-key".into()),
-                    linkup_api_key: None,
-                    allowed_domains: None,
-                    excluded_domains: None,
-                }
-            }
-        );
+        let SearchSetupOutcome::Save { setup } =
+            handle_search_setup_key(&mut state, &press(KeyCode::Enter))
+        else {
+            panic!("expected save");
+        };
+        assert_eq!(setup.exa_api_key.as_deref(), Some("saved-key"));
+        assert!(setup.allowed_domains.is_none());
     }
 
     #[test]

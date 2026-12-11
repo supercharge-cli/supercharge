@@ -233,7 +233,7 @@ Open the extensions modal on the Skills tab to view installed skills.
 
 ### `/search_setup`
 
-Open the **web search** wizard: pick Exa, Linkup, or both, enter API keys, and optionally set a domain allowlist or blocklist (max 5 domains, one list). Saved under `[toolset.web_search]` in `~/.supercharge/config.toml`; keys can also come from `EXA_API_KEY` / `LINKUP_API_KEY` (environment wins). Without a provider key, `web_search` falls back to the model backend's built-in search. Aliases: `/web-search-setup`, `/searchsetup`.
+Open the **web search** wizard. Providers, in try order: Supercharge, Nimble, Tavily, Brave, Exa, Serper, Linkup. Optionally set a domain allowlist or blocklist (max 5 domains, one list). Saved under `[toolset.web_search]` in `~/.supercharge/config.toml`. Environment keys win: `SUPERCHARGE_SEARCH_API_KEY`, `NIMBLE_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `LINKUP_API_KEY`. A blank Supercharge search key reuses the `/setup` key when chat is `api.superchargeai.in`. Without any search key, `web_search` falls back to the model backend's built-in search. Aliases: `/web-search-setup`, `/searchsetup`.
 
 ```
 /search_setup
@@ -474,7 +474,7 @@ This setting doesn't touch `[features] telemetry`, `trace_upload`, or your exter
 
 ### `/setup`
 
-Open Supercharge AI’s provider setup wizard. Pick a built-in provider (OpenAI, Anthropic, OpenRouter, OpenScale, Wiro, Free.ai, Pollinations, Ollama, and others) or Custom. For Custom, enter the provider base URL. Choose Chat Completions, Messages, or Responses, then enter any credential required by that provider. Supercharge fetches `/models` from that API (Anthropic-compatible providers use `x-api-key`) and lists chat models so you can choose the default, or type a custom model id. For Wiro Signature projects, enter `key:secret` in the API key field. Free.ai setup lists grant-eligible self-hosted chat models only, not the full public catalog. The chosen model, endpoint, format, and credential are stored under `~/.supercharge/config.toml`, and the current session switches to that model immediately.
+Open Supercharge AI’s provider setup wizard. Pick a built-in provider (Supercharge, OpenAI, Anthropic, OpenRouter, OpenScale, Wiro, Free.ai, Pollinations, Ollama, and others) or Custom. Supercharge uses `https://api.superchargeai.in/v1` for chat, and `web_search` calls `POST /v1/search` with that same key. For Custom, enter the provider base URL. Choose Chat Completions, Messages, or Responses, then enter any credential required by that provider. Supercharge fetches `/models` from that API (Anthropic-compatible providers use `x-api-key`) and lists chat models so you can choose the default, or type a custom model id. For Wiro Signature projects, enter `key:secret` in the API key field. Free.ai setup lists grant-eligible self-hosted chat models only, not the full public catalog. The chosen model, endpoint, format, and credential are stored under `~/.supercharge/config.toml`, and the current session switches to that model immediately.
 
 ```
 /setup

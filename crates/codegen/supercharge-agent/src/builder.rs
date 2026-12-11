@@ -2303,6 +2303,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let defs = previewing_primary(|builder| builder.with_web_search_config(enabled)).await;
         let plan = task_type_line(&defs, "plan");
@@ -3071,6 +3074,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         })
         .with_web_fetch_config(WebFetchConfig::Enabled {
             params: Default::default(),
@@ -3191,6 +3197,9 @@ mod tests {
                 excluded_domains: None,
                 exa_api_key: None,
                 linkup_api_key: None,
+                supercharge_api_key: None,
+                supercharge_base_url: None,
+                provider_keys: Default::default(),
             }
         } else {
             WebSearchConfig::Disabled

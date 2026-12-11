@@ -1,6 +1,7 @@
 //! `/search_setup`: the web-search provider keys and domain policy in `[toolset.web_search]`.
 //!
-//! Exa runs first, Linkup is the fallback, and the domain policy is authoritative for both;
+//! Providers are tried in `SEARCH_PROVIDERS` order. A blank Supercharge key is filled from `/setup`
+//! when chat uses `api.superchargeai.in`. The domain policy applies to every backend;
 //! see `supercharge_tools::implementations::web_search::router`.
 
 use std::path::Path;
@@ -12,11 +13,85 @@ const MAX_KEY_LEN: usize = 512;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WebSearchSetup {
+    pub supercharge_api_key: Option<String>,
+    pub nimble_api_key: Option<String>,
+    pub tavily_api_key: Option<String>,
+    pub brave_api_key: Option<String>,
+    pub serper_api_key: Option<String>,
     pub exa_api_key: Option<String>,
     pub linkup_api_key: Option<String>,
     pub allowed_domains: Option<Vec<String>>,
     pub excluded_domains: Option<Vec<String>>,
 }
+
+/// `/search_setup` rows, in the order they are tried.
+pub struct SearchProviderSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub prompt: &'static str,
+    pub config_key: &'static str,
+    pub env_key: &'static str,
+}
+
+pub const SEARCH_PROVIDERS: &[SearchProviderSpec] = &[
+    SearchProviderSpec {
+        id: "supercharge",
+        name: "Supercharge",
+        hint: "uses the /setup key automatically when chat is Supercharge",
+        prompt: "Paste a Supercharge API key, or leave blank to use the /setup key",
+        config_key: "supercharge_api_key",
+        env_key: "SUPERCHARGE_SEARCH_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "nimble",
+        name: "Nimble",
+        hint: "api.nimbleway.com live web search",
+        prompt: "Paste the Nimble API key",
+        config_key: "nimble_api_key",
+        env_key: "NIMBLE_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "tavily",
+        name: "Tavily",
+        hint: "api.tavily.com search",
+        prompt: "Paste the Tavily API key",
+        config_key: "tavily_api_key",
+        env_key: "TAVILY_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "brave",
+        name: "Brave",
+        hint: "Brave Search API",
+        prompt: "Paste the Brave Search API key",
+        config_key: "brave_api_key",
+        env_key: "BRAVE_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "exa",
+        name: "Exa",
+        hint: "also fetches full page text",
+        prompt: "Paste the Exa API key from dashboard.exa.ai",
+        config_key: "exa_api_key",
+        env_key: "EXA_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "serper",
+        name: "Serper",
+        hint: "Google results via google.serper.dev",
+        prompt: "Paste the Serper API key",
+        config_key: "serper_api_key",
+        env_key: "SERPER_API_KEY",
+    },
+    SearchProviderSpec {
+        id: "linkup",
+        name: "Linkup",
+        hint: "fallback search",
+        prompt: "Paste the Linkup API key from app.linkup.so",
+        config_key: "linkup_api_key",
+        env_key: "LINKUP_API_KEY",
+    },
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WebSearchSetupError {
@@ -55,6 +130,11 @@ impl From<std::io::Error> for WebSearchSetupError {
 impl WebSearchSetup {
     /// Trim, drop blanks, dedupe case-insensitively, and keep input order.
     pub fn normalize(mut self) -> Self {
+        self.supercharge_api_key = normalize_key(self.supercharge_api_key);
+        self.nimble_api_key = normalize_key(self.nimble_api_key);
+        self.tavily_api_key = normalize_key(self.tavily_api_key);
+        self.brave_api_key = normalize_key(self.brave_api_key);
+        self.serper_api_key = normalize_key(self.serper_api_key);
         self.exa_api_key = normalize_key(self.exa_api_key);
         self.linkup_api_key = normalize_key(self.linkup_api_key);
         self.allowed_domains = normalize_domains(self.allowed_domains);
@@ -63,10 +143,42 @@ impl WebSearchSetup {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.exa_api_key.is_none()
+        self.supercharge_api_key.is_none()
+            && self.nimble_api_key.is_none()
+            && self.tavily_api_key.is_none()
+            && self.brave_api_key.is_none()
+            && self.serper_api_key.is_none()
+            && self.exa_api_key.is_none()
             && self.linkup_api_key.is_none()
             && self.allowed_domains.is_none()
             && self.excluded_domains.is_none()
+    }
+
+    pub fn key(&self, config_key: &str) -> Option<&String> {
+        match config_key {
+            "supercharge_api_key" => self.supercharge_api_key.as_ref(),
+            "nimble_api_key" => self.nimble_api_key.as_ref(),
+            "tavily_api_key" => self.tavily_api_key.as_ref(),
+            "brave_api_key" => self.brave_api_key.as_ref(),
+            "serper_api_key" => self.serper_api_key.as_ref(),
+            "exa_api_key" => self.exa_api_key.as_ref(),
+            "linkup_api_key" => self.linkup_api_key.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_key(&mut self, config_key: &str, value: Option<String>) {
+        let slot = match config_key {
+            "supercharge_api_key" => &mut self.supercharge_api_key,
+            "nimble_api_key" => &mut self.nimble_api_key,
+            "tavily_api_key" => &mut self.tavily_api_key,
+            "brave_api_key" => &mut self.brave_api_key,
+            "serper_api_key" => &mut self.serper_api_key,
+            "exa_api_key" => &mut self.exa_api_key,
+            "linkup_api_key" => &mut self.linkup_api_key,
+            _ => return,
+        };
+        *slot = value;
     }
 
     /// One line per configured knob, for the toast after saving.
@@ -75,16 +187,10 @@ impl WebSearchSetup {
             return "Web search providers cleared; the /models backend is used.".to_owned();
         }
         let mut parts = Vec::new();
-        if let Some(_key) = &self.exa_api_key {
-            parts.push("Exa primary".to_owned());
-        }
-        if let Some(_key) = &self.linkup_api_key {
-            parts.push(if self.exa_api_key.is_some() {
-                "Linkup fallback"
-            } else {
-                "Linkup primary"
+        for spec in SEARCH_PROVIDERS {
+            if self.key(spec.config_key).is_some() {
+                parts.push(spec.name.to_owned());
             }
-            .to_owned());
         }
         if parts.is_empty() {
             parts.push("no search provider key".to_owned());
@@ -125,15 +231,12 @@ pub fn parse_domains(text: &str) -> Vec<String> {
 }
 
 fn validate(setup: &WebSearchSetup) -> Result<(), WebSearchSetupError> {
-    if let Some(key) = &setup.exa_api_key
-        && key.len() > MAX_KEY_LEN
-    {
-        return Err(WebSearchSetupError::KeyTooLong("Exa API key"));
-    }
-    if let Some(key) = &setup.linkup_api_key
-        && key.len() > MAX_KEY_LEN
-    {
-        return Err(WebSearchSetupError::KeyTooLong("Linkup API key"));
+    for spec in SEARCH_PROVIDERS {
+        if let Some(key) = setup.key(spec.config_key)
+            && key.len() > MAX_KEY_LEN
+        {
+            return Err(WebSearchSetupError::KeyTooLong(spec.name));
+        }
     }
     if setup.allowed_domains.is_some() && setup.excluded_domains.is_some() {
         return Err(WebSearchSetupError::BothDomainPolicies);
@@ -199,19 +302,16 @@ pub fn persist_web_search_setup_at(
             WebSearchSetupError::Io("[toolset.web_search] is not a table".to_owned())
         })?;
 
-    for key in [
-        "exa_api_key",
-        "linkup_api_key",
-        "allowed_domains",
-        "excluded_domains",
-    ] {
+    for spec in SEARCH_PROVIDERS {
+        section.remove(spec.config_key);
+    }
+    for key in ["allowed_domains", "excluded_domains"] {
         section.remove(key);
     }
-    if let Some(key) = &setup.exa_api_key {
-        section["exa_api_key"] = toml_edit::value(key.as_str());
-    }
-    if let Some(key) = &setup.linkup_api_key {
-        section["linkup_api_key"] = toml_edit::value(key.as_str());
+    for spec in SEARCH_PROVIDERS {
+        if let Some(key) = setup.key(spec.config_key) {
+            section[spec.config_key] = toml_edit::value(key.as_str());
+        }
     }
     let domains = [
         ("allowed_domains", setup.allowed_domains.as_ref()),
@@ -272,12 +372,21 @@ pub fn load_existing_web_search_setup() -> WebSearchSetup {
                 .collect(),
         )
     };
-    WebSearchSetup {
-        exa_api_key: key("exa_api_key"),
-        linkup_api_key: key("linkup_api_key"),
+    let mut setup = WebSearchSetup {
+        supercharge_api_key: None,
+        nimble_api_key: None,
+        tavily_api_key: None,
+        brave_api_key: None,
+        serper_api_key: None,
+        exa_api_key: None,
+        linkup_api_key: None,
         allowed_domains: domains("allowed_domains"),
         excluded_domains: domains("excluded_domains"),
+    };
+    for spec in SEARCH_PROVIDERS {
+        setup.set_key(spec.config_key, key(spec.config_key));
     }
+    setup
     .normalize()
 }
 
@@ -304,6 +413,11 @@ mod tests {
         persist_web_search_setup_at(
             &path,
             &WebSearchSetup {
+                supercharge_api_key: None,
+                nimble_api_key: None,
+                tavily_api_key: None,
+                brave_api_key: None,
+                serper_api_key: None,
                 exa_api_key: Some("  exa-key  ".into()),
                 linkup_api_key: Some("linkup-key".into()),
                 allowed_domains: Some(vec!["Docs.RS".into(), "docs.rs".into(), "".into()]),
@@ -395,12 +509,17 @@ mod tests {
             Err(WebSearchSetupError::TooManyDomains("allowed_domains"))
         );
         let long_key = WebSearchSetup {
+            supercharge_api_key: None,
+            nimble_api_key: None,
+            tavily_api_key: None,
+            brave_api_key: None,
+            serper_api_key: None,
             exa_api_key: Some("k".repeat(MAX_KEY_LEN + 1)),
             ..WebSearchSetup::default()
         };
         assert_eq!(
             persist_web_search_setup_at(&path, &long_key),
-            Err(WebSearchSetupError::KeyTooLong("Exa API key"))
+            Err(WebSearchSetupError::KeyTooLong("Exa"))
         );
         assert!(!path.exists(), "a rejected setup must not create the file");
     }
@@ -409,12 +528,17 @@ mod tests {
     fn summary_names_the_active_providers() {
         assert_eq!(
             WebSearchSetup {
+                supercharge_api_key: None,
+                nimble_api_key: None,
+                tavily_api_key: None,
+                brave_api_key: None,
+                serper_api_key: None,
                 exa_api_key: Some("e".into()),
                 linkup_api_key: Some("l".into()),
                 ..WebSearchSetup::default()
             }
             .summary(),
-            "Web search saved: Exa primary, Linkup fallback."
+            "Web search saved: Exa, Linkup."
         );
         assert_eq!(
             WebSearchSetup {
@@ -423,7 +547,7 @@ mod tests {
                 ..WebSearchSetup::default()
             }
             .summary(),
-            "Web search saved: Linkup primary, 1 blocked."
+            "Web search saved: Linkup, 1 blocked."
         );
     }
 

@@ -289,10 +289,12 @@ fn web_search_status() -> Value {
         .ok()
         .and_then(|cfg| cfg.get("disable_web_search").and_then(|v| v.as_bool()))
         .unwrap_or(false);
-    let (exa, linkup) = crate::util::config::resolve_web_search_provider_keys();
-    let status = web_search_status_value(disabled, exa.is_some(), linkup.is_some());
-    drop((exa, linkup));
-    status
+    let keys = crate::util::config::resolve_web_search_provider_keys();
+    let has = |id: &str| {
+        keys.iter()
+            .any(|(provider, key)| *provider == id && key.is_some())
+    };
+    web_search_status_value(disabled, has("exa"), has("linkup"))
 }
 
 /// `setup/status` result.

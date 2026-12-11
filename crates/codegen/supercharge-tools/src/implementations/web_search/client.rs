@@ -389,6 +389,9 @@ mod tests {
             excluded_domains: excluded,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         WebSearchClient::new(&config, None).expect("client should build")
     }
@@ -475,6 +478,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let client = WebSearchClient::new(&config, None).expect("client should build");
         assert_eq!(client.model, "custom-enterprise-model");
@@ -509,6 +515,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let client = WebSearchClient::new(&config, None)
             .expect("client should build")
@@ -540,6 +549,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let client = WebSearchClient::new(&config, None).expect("client should build");
         client.record_401_attribution(Some("any-bearer"));
@@ -808,6 +820,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let provider: SharedApiKeyProvider = std::sync::Arc::new(NoneProvider);
         let client = WebSearchClient::new(&config, Some(provider)).expect("client should build");
@@ -844,6 +859,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         WebSearchClient::new(&config, None).expect("client should build")
     }
@@ -959,6 +977,9 @@ mod tests {
             excluded_domains: None,
             exa_api_key: None,
             linkup_api_key: None,
+            supercharge_api_key: None,
+            supercharge_base_url: None,
+            provider_keys: Default::default(),
         };
         let provider: SharedApiKeyProvider = std::sync::Arc::new(FreshProvider);
         let client = WebSearchClient::new(&config, Some(provider)).expect("client should build");

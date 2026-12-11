@@ -172,6 +172,15 @@ pub fn find_setup_provider(id: &str) -> Option<&'static SetupProviderProfile> {
 
 const SETUP_PROVIDERS: &[SetupProviderProfile] = &[
     SetupProviderProfile {
+        id: "supercharge",
+        name: "Supercharge",
+        description: "Supercharge API — chat and web search on one key",
+        base_url: "https://api.superchargeai.in/v1",
+        default_model: "openai/gpt-6-luna",
+        format: SetupWireFormat::Openai,
+        curated: &["openai/gpt-6-luna"],
+    },
+    SetupProviderProfile {
         id: "pollinations",
         name: "Pollinations",
         description: "Recommended — large free/cheap model list",
@@ -4469,11 +4478,13 @@ mod tests {
         let ids: Vec<&str> = setup_provider_profiles()
             .map(|profile| profile.id)
             .collect();
-        assert_eq!(ids.first().copied(), Some("pollinations"));
-        assert_eq!(ids.get(1).copied(), Some("openscale"));
+        assert_eq!(ids.first().copied(), Some("supercharge"));
+        assert_eq!(ids.get(1).copied(), Some("pollinations"));
+        assert_eq!(ids.get(2).copied(), Some("openscale"));
         assert_eq!(
             ids,
             vec![
+                "supercharge",
                 "pollinations",
                 "openscale",
                 "openai",
@@ -4487,7 +4498,9 @@ mod tests {
                 "kimi",
                 "qwen",
                 "mistral-auth",
+                "mistral-oidc",
                 "mistral",
+                "sarvam",
                 "together",
                 "fireworks",
                 "grok",
@@ -4495,8 +4508,6 @@ mod tests {
                 "zenllm",
                 "wiro",
                 "free-ai",
-                "opencode-go",
-                "opencode-zen",
                 "agentrouter",
                 "nous",
                 "ollama",

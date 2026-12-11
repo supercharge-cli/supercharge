@@ -203,6 +203,7 @@ Source: `SETUP_PROVIDERS` at `agent/provider_setup.rs:173`. The picker list is
 
 | id | Display name | Auth (`authMethods`) | Base URL | Format | Models |
 |---|---|---|---|---|---|
+| `supercharge` | Supercharge | api_key | `https://api.superchargeai.in/v1` | Chat Completions | live `/models`. The same key is used for `POST /v1/search` by `web_search`. |
 | `pollinations` | Pollinations | api_key | `https://gen.pollinations.ai/v1` | Chat Completions | live `/models` (`agent/provider_setup.rs:175`) |
 | `openscale` | OpenScale | api_key | `https://api.openscale.so/v1` | Chat Completions | live `/models` (`agent/provider_setup.rs:190`) |
 | `openai` | OpenAI | api_key | `https://api.openai.com/v1` | Chat Completions | live `/models` (`agent/provider_setup.rs:199`) |
