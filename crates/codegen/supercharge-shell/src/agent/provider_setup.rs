@@ -1750,6 +1750,7 @@ fn apply_provider_setup_to_document(
         model.remove("env_key");
         model.remove("auth_provider");
     }
+    fill_supercharge_search_key(document, base_url, api_key);
     // Browser sign-in and a pasted key are different saved entries. Writing one
     // must leave the other's credential table alone, and neither aliases a
     // process-wide MISTRAL_API_KEY.
@@ -1779,6 +1780,37 @@ fn apply_provider_setup_to_document(
         slot.insert("base_url", toml_edit::value(base_url));
     }
     Ok(())
+}
+
+/// `/setup` for the Supercharge API also saves that key for web search when none is saved yet.
+/// An explicit `/search_setup` key is left as it is.
+fn fill_supercharge_search_key(
+    document: &mut toml_edit::DocumentMut,
+    base_url: &str,
+    api_key: &str,
+) {
+    if api_key.is_empty()
+        || !supercharge_tools::implementations::web_search::is_supercharge_api(base_url)
+    {
+        return;
+    }
+    let toolset = document_table_mut(document, "toolset").ok();
+    let Some(toolset) = toolset else {
+        return;
+    };
+    let section = match child_table_mut(toolset, "web_search", "toolset.web_search") {
+        Ok(section) => section,
+        Err(_) => return,
+    };
+    let existing = section
+        .get("supercharge_api_key")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    if existing.is_some() {
+        return;
+    }
+    section.insert("supercharge_api_key", toml_edit::value(api_key));
 }
 
 fn setup_model_ids(document: &toml_edit::DocumentMut) -> std::collections::HashSet<String> {
@@ -2736,6 +2768,37 @@ mod tests {
         assert!(!table.contains_key("api_base_url"));
         assert!(!table.contains_key("env_key"));
         assert_eq!(table["api_key"].as_str(), Some("sk-provider-b-222"));
+    }
+
+    #[test]
+    fn supercharge_setup_saves_the_chat_key_for_search_unless_one_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let setup = ProviderSetup {
+            provider_id: "supercharge".into(),
+            ..setup(
+                "https://api.superchargeai.in/v1",
+                "sk-sc-chat",
+                "openai/gpt-6-luna",
+            )
+        };
+        persist_provider_setup_at(&path, &setup).unwrap();
+        let raw: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            raw["toolset"]["web_search"]["supercharge_api_key"].as_str(),
+            Some("sk-sc-chat")
+        );
+        std::fs::write(
+            &path,
+            "[toolset.web_search]\nsupercharge_api_key = \"sk-sc-search\"\n",
+        )
+        .unwrap();
+        persist_provider_setup_at(&path, &setup).unwrap();
+        let raw: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            raw["toolset"]["web_search"]["supercharge_api_key"].as_str(),
+            Some("sk-sc-search")
+        );
     }
 
     #[test]

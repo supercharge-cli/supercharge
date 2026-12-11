@@ -593,6 +593,20 @@ fn agent_version() -> String {
     supercharge_version::VERSION.to_string()
 }
 
+/// True when chat traffic is going to the Supercharge API, not another provider.
+fn is_supercharge_api_base(base_url: &str) -> bool {
+    let host = base_url
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.eq_ignore_ascii_case("api.superchargeai.in")
+}
+
 /// Render a User-Agent string for the given origin client.
 /// Mirrors the shell's `user_agent_string_for` but uses sampler-local constants.
 /// The session typically owns the canonical User-Agent rendering for process-wide HTTP clients.
@@ -772,6 +786,25 @@ impl SamplingClient {
             };
             if let Ok(v) = HeaderValue::from_str(&ua_string) {
                 headers.insert(USER_AGENT, v);
+            }
+        }
+
+        // Only the Supercharge API reads these. They mark the request as CLI traffic for later offers.
+        if is_supercharge_api_base(&config.base_url) {
+            headers.insert(
+                HeaderName::from_static("x-sc-client"),
+                HeaderValue::from_static("cli"),
+            );
+            let version = config
+                .client_version
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(supercharge_version::VERSION);
+            if let Ok(value) = HeaderValue::from_str(version) {
+                headers.insert(HeaderName::from_static("x-sc-cli-version"), value);
+            }
+            if let Ok(value) = HeaderValue::from_str(std::env::consts::OS) {
+                headers.insert(HeaderName::from_static("x-sc-device-os"), value);
             }
         }
 
@@ -3259,6 +3292,30 @@ mod tests {
     fn new_with_minimal_config_succeeds() {
         let client = SamplingClient::new(minimal_config()).expect("client should construct");
         assert_eq!(client.api_backend(), ApiBackend::ChatCompletions);
+    }
+
+    #[test]
+    fn supercharge_api_requests_are_marked_as_the_cli() {
+        assert!(is_supercharge_api_base(
+            "https://api.superchargeai.in/v1"
+        ));
+        assert!(!is_supercharge_api_base("https://api.openai.com/v1"));
+        let client = SamplingClient::new(SamplerConfig {
+            base_url: "https://api.superchargeai.in/v1".to_string(),
+            client_version: Some("1.4.78".to_string()),
+            ..minimal_config()
+        })
+        .expect("client");
+        assert_eq!(
+            client.default_headers.get("x-sc-client").unwrap(),
+            "cli"
+        );
+        assert_eq!(
+            client.default_headers.get("x-sc-cli-version").unwrap(),
+            "1.4.78"
+        );
+        let other = SamplingClient::new(minimal_config()).expect("client");
+        assert!(other.default_headers.get("x-sc-client").is_none());
     }
 
     #[test]

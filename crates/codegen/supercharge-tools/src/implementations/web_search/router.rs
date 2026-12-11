@@ -668,6 +668,15 @@ impl WebSearchRouter {
         };
         headers.insert(name, value);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if backend == "Supercharge" {
+            headers.insert("x-sc-client", HeaderValue::from_static("cli"));
+            if let Ok(version) = HeaderValue::from_str(supercharge_version::VERSION) {
+                headers.insert("x-sc-cli-version", version);
+            }
+            if let Ok(os) = HeaderValue::from_str(std::env::consts::OS) {
+                headers.insert("x-sc-device-os", os);
+            }
+        }
         if backend == "Exa"
             && let Ok(api_key_header) = HeaderValue::from_str(key)
         {

@@ -5340,7 +5340,10 @@ pub(crate) fn sampling_config_for_model(
         origin_client: None,
         attribution_callback: None,
         bearer_resolver: None,
-        supports_backend_search: info.supports_backend_search,
+        supports_backend_search: info.supports_backend_search
+            && !supercharge_tools::implementations::web_search::is_supercharge_api(
+                &credentials.base_url,
+            ),
         compactions_remaining: info.compactions_remaining,
         compaction_at_tokens: info.compaction_at_tokens,
         doom_loop_recovery: None,
