@@ -85,6 +85,10 @@ struct TurnArm {
     head: String,
     clean: bool,
     prompt_line: String,
+    /// `git status --porcelain` at the start of the turn. Used to ignore
+    /// dirt that was already there.
+    #[serde(default)]
+    status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,14 +145,14 @@ pub fn arm_turn(home: &Path, cwd: &Path, prompt: &str) {
         let _ = fs::remove_file(arm_path(home));
         return;
     };
-    let clean = git(cwd, &["status", "--porcelain"])
-        .unwrap_or_default()
-        .is_empty();
+    let status = git(cwd, &["status", "--porcelain"]).unwrap_or_default();
+    let clean = status.is_empty();
     let arm = TurnArm {
         cwd: cwd.to_path_buf(),
         head,
         clean,
         prompt_line: commit_message(prompt),
+        status,
     };
     if let Ok(bytes) = serde_json::to_vec(&arm) {
         let _ = fs::create_dir_all(home);
@@ -178,11 +182,21 @@ pub fn finish_turn(home: &Path, files: &[(String, Option<String>)]) -> Option<St
             if let Ok(bytes) = serde_json::to_vec(&record) {
                 let _ = fs::write(undo_path(home), bytes);
             }
-            return encode_turn_files(&arm.cwd, "Committed the turn.", "HEAD~1", false)
+            return encode_turn_files(&arm.cwd, "Committed the turn.", "HEAD~1", false, None)
                 .or_else(|| Some("Committed the turn.".to_string()));
         }
         // Leave the worktree edits in place when commit cannot run (for example no git identity).
         let _ = git_ok(&arm.cwd, &["reset"]);
+    }
+    let now = git(&arm.cwd, &["status", "--porcelain"]).unwrap_or_default();
+    let mut only = paths_changed_since(&arm.status, &now);
+    for (path, _) in files {
+        if let Some(rel) = path_inside_cwd(&arm.cwd, path) {
+            only.insert(rel);
+        }
+    }
+    if only.is_empty() {
+        return None;
     }
     let safe = preimages(&arm.cwd, files);
     let saved = !safe.is_empty();
@@ -200,7 +214,44 @@ pub fn finish_turn(home: &Path, files: &[(String, Option<String>)]) -> Option<St
     } else {
         "Turn changed files."
     };
-    encode_turn_files(&arm.cwd, lead, "HEAD", true).or_else(|| Some(format!("{lead}")))
+    encode_turn_files(&arm.cwd, lead, "HEAD", true, Some(&only))
+        .or_else(|| Some(format!("{lead}")))
+}
+
+/// Paths whose porcelain line differs from the start of the turn.
+fn paths_changed_since(before: &str, after: &str) -> std::collections::HashSet<String> {
+    let earlier = porcelain_map(before);
+    porcelain_map(after)
+        .into_iter()
+        .filter(|(path, line)| earlier.get(path) != Some(line))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+fn porcelain_map(text: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some(path) = status_path(line) else {
+            continue;
+        };
+        map.insert(path, line.to_string());
+    }
+    map
+}
+
+fn status_path(line: &str) -> Option<String> {
+    let rest = line.get(3..)?.trim().trim_matches('"');
+    let path = rest
+        .rsplit(" -> ")
+        .next()
+        .unwrap_or(rest)
+        .trim()
+        .trim_matches('"');
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
 }
 
 /// Marker the pager uses to draw a clickable file brief instead of raw git status.
@@ -234,8 +285,14 @@ pub fn parse_turn_files_note(message: &str) -> Option<TurnFilesNote> {
 const DIFF_LINE_CAP: usize = 80;
 const FILE_CAP: usize = 40;
 
-fn encode_turn_files(cwd: &Path, lead: &str, rev: &str, include_untracked: bool) -> Option<String> {
-    let files = collect_turn_files(cwd, rev, include_untracked);
+fn encode_turn_files(
+    cwd: &Path,
+    lead: &str,
+    rev: &str,
+    include_untracked: bool,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Option<String> {
+    let files = collect_turn_files(cwd, rev, include_untracked, only);
     if files.is_empty() {
         return None;
     }
@@ -248,7 +305,12 @@ fn encode_turn_files(cwd: &Path, lead: &str, rev: &str, include_untracked: bool)
     Some(format!("{TURN_FILES_MARK}{json}"))
 }
 
-fn collect_turn_files(cwd: &Path, rev: &str, include_untracked: bool) -> Vec<TurnFileChange> {
+fn collect_turn_files(
+    cwd: &Path,
+    rev: &str,
+    include_untracked: bool,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Vec<TurnFileChange> {
     let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let numstat = git(cwd, &["diff", "--numstat", rev]).unwrap_or_default();
@@ -262,6 +324,9 @@ fn collect_turn_files(cwd: &Path, rev: &str, include_untracked: bool) -> Vec<Tur
         let path = parts.next().unwrap_or("");
         let path = numstat_path(path);
         if path.is_empty() || !seen.insert(path.to_string()) {
+            continue;
+        }
+        if only.is_some_and(|keep| !keep.contains(path)) {
             continue;
         }
         let binary_stat = added_raw == "-" || removed_raw == "-";
@@ -279,6 +344,9 @@ fn collect_turn_files(cwd: &Path, rev: &str, include_untracked: bool) -> Vec<Tur
                 continue;
             };
             if !seen.insert(path.to_string()) {
+                continue;
+            }
+            if only.is_some_and(|keep| !keep.contains(path)) {
                 continue;
             }
             files.push(untracked_change(cwd, path));
@@ -665,6 +733,84 @@ mod tests {
         let encoded = format!("{TURN_FILES_MARK}{}", serde_json::to_string(&note).unwrap());
         assert_eq!(parse_turn_files_note(&encoded), Some(note));
         assert!(parse_turn_files_note("Turn changed files.").is_none());
+    }
+
+    fn git_repo(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "sc-turn-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(root.join("kept.txt"), "old\n").unwrap();
+        assert!(
+            Command::new("git")
+                .args(["add", "kept.txt"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "user.name=t",
+                    "commit",
+                    "-m",
+                    "base"
+                ])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        (root, home)
+    }
+
+    #[test]
+    fn dirty_tree_with_no_turn_edits_shows_nothing() {
+        let (root, home) = git_repo("unchanged");
+        fs::write(root.join("kept.txt"), "already dirty\n").unwrap();
+        arm_turn(&home, &root, "hi");
+        assert!(finish_turn(&home, &[]).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dirty_tree_lists_only_the_file_this_turn_added() {
+        let (root, home) = git_repo("added");
+        fs::write(root.join("kept.txt"), "already dirty\n").unwrap();
+        arm_turn(&home, &root, "add a note");
+        fs::write(root.join("new.txt"), "fresh\n").unwrap();
+        let note = finish_turn(
+            &home,
+            &[(
+                root.join("new.txt").display().to_string(),
+                Some(String::new()),
+            )],
+        )
+        .expect("turn added a file");
+        let parsed = parse_turn_files_note(&note).expect("file card");
+        let paths: Vec<_> = parsed.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["new.txt"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

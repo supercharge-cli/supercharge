@@ -163,8 +163,8 @@ pub enum SessionEvent {
         outcome: PlanReviewOutcome,
         permission: PermissionLabel,
     },
-    /// End-of-turn file card. Collapsed rows are the `+`/`-` brief and a file link.
-    /// Double-click expands a green/red diff for text. Images and other non-text stay one line.
+    /// End-of-turn file card. Closed shows one summary line.
+    /// A click opens one linked path per file, with a `+`/`-` brief for text.
     TurnFiles(supercharge_shell::session::coding_loop::TurnFilesNote),
 }
 
@@ -775,27 +775,32 @@ impl BlockContent for SessionEventBlock {
 
 fn turn_files_expandable(event: &SessionEvent) -> bool {
     match event {
-        SessionEvent::TurnFiles(note) => note
-            .files
-            .iter()
-            .any(|file| file.kind == "text" && !file.diff.is_empty()),
+        SessionEvent::TurnFiles(note) => !note.files.is_empty(),
         _ => false,
     }
 }
 
-/// Collapsed: one linked path per file, with a green `+` and red `-` brief for text.
-/// Expanded: the same rows, plus the capped diff under each text file.
+/// Collapsed: one line, the lead plus a file count.
+/// Expanded: one linked path per file, with a green `+` and red `-` brief for text.
 fn turn_files_output(
     ctx: &BlockContext,
     note: &supercharge_shell::session::coding_loop::TurnFilesNote,
 ) -> BlockOutput {
     let theme = Theme::current();
     let expanded = ctx.mode != DisplayMode::Collapsed;
-    let cwd = Path::new(&note.cwd);
+    let count = note.files.len();
+    let word = if count == 1 { "file" } else { "files" };
     let mut lines = vec![BlockLine::styled(Line::from(Span::styled(
-        note.lead.clone(),
+        format!("{}  {count} {word}", note.lead),
         theme.muted(),
     )))];
+    if !expanded {
+        if let Some(max_lines) = ctx.max_lines {
+            lines.truncate(max_lines as usize);
+        }
+        return BlockOutput { lines };
+    }
+    let cwd = Path::new(&note.cwd);
     for file in &note.files {
         let mut spans = vec![
             Span::raw("  "),
@@ -823,21 +828,6 @@ fn turn_files_output(
             )));
         }
         lines.push(row);
-        if expanded && file.kind == "text" {
-            for raw in file.diff.lines() {
-                let style = if raw.starts_with('+') {
-                    Style::default().fg(theme.diff_insert_fg)
-                } else if raw.starts_with('-') {
-                    Style::default().fg(theme.diff_delete_fg)
-                } else {
-                    theme.muted()
-                };
-                lines.push(BlockLine::styled(Line::from(Span::styled(
-                    format!("    {raw}"),
-                    style,
-                ))));
-            }
-        }
     }
     if let Some(max_lines) = ctx.max_lines {
         lines.truncate(max_lines as usize);
@@ -1382,6 +1372,35 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn turn_files_stay_one_line_until_opened() {
+        let block = SessionEventBlock::new(SessionEvent::TurnFiles(
+            supercharge_shell::session::coding_loop::TurnFilesNote {
+                cwd: "/repo".into(),
+                lead: "Turn changed files.".into(),
+                files: vec![supercharge_shell::session::coding_loop::TurnFileChange {
+                    path: "a.kt".into(),
+                    added: 1,
+                    removed: 0,
+                    kind: "text".into(),
+                    diff: "+hi\n".into(),
+                }],
+            },
+        ));
+        assert!(block.is_foldable());
+        assert_eq!(block.default_display_mode(), DisplayMode::Collapsed);
+        let mut closed = ctx();
+        closed.mode = DisplayMode::Collapsed;
+        let closed_text = crate::scrollback::types::line_plain_text(&block.output(&closed).lines[0].content);
+        assert_eq!(closed_text, "Turn changed files.  1 file");
+        assert_eq!(block.output(&closed).lines.len(), 1);
+        let open = block.output(&ctx());
+        assert!(open.lines.len() >= 2);
+        let row = crate::scrollback::types::line_plain_text(&open.lines[1].content);
+        assert!(row.contains("a.kt"));
+        assert!(row.contains("+1"));
+    }
+
     fn recap_is_foldable_selectable_and_bulleted_open_by_default() {
         let block = SessionEventBlock::new(SessionEvent::Recap {
             summary: "did stuff".into(),

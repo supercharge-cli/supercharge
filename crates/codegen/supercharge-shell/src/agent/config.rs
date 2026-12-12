@@ -5297,6 +5297,10 @@ pub(crate) fn sampling_config_for_model(
     let mut extra_body = info.extra_body.clone();
     // Mistral bills api.mistral.ai to the Vibe plan only when the chat body
     // carries this label. Auth, the pasted Vibe key, and OIDC all need it.
+    let supports_backend_search = info.supports_backend_search
+        && !supercharge_tools::implementations::web_search::is_supercharge_api(
+            &credentials.base_url,
+        );
     if credentials.base_url.trim_end_matches('/').starts_with("https://api.mistral.ai") {
         let metadata = extra_body
             .entry("metadata".to_owned())
@@ -5340,10 +5344,7 @@ pub(crate) fn sampling_config_for_model(
         origin_client: None,
         attribution_callback: None,
         bearer_resolver: None,
-        supports_backend_search: info.supports_backend_search
-            && !supercharge_tools::implementations::web_search::is_supercharge_api(
-                &credentials.base_url,
-            ),
+        supports_backend_search,
         compactions_remaining: info.compactions_remaining,
         compaction_at_tokens: info.compaction_at_tokens,
         doom_loop_recovery: None,

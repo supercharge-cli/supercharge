@@ -4,4 +4,4 @@ mod tool;
 mod types;
 pub use router::WebSearchRouter;
 
-pub use types::WebSearchConfig;
+pub use types::{is_supercharge_api, WebSearchConfig};
