@@ -607,6 +607,8 @@ impl acp::Agent for MvpAgent {
                     );
                     serde_json::json!({
                     "grokShell": true,
+                    "vectraChatModelOnlyVersion": crate::agent::handlers::vectra_chat::enabled()
+                        .then_some(crate::agent::handlers::vectra_chat::VERSION),
                     "supercharge": {
                         "steer": true, "sessionsChanged": true, "modelsList": true, "setup": true,
                         "imageSetup": true, "deviceLogin": true, "authLogin": true,
@@ -1704,6 +1706,9 @@ impl acp::Agent for MvpAgent {
         let mut backend_no_bridge_err: Option<acp::Error> = None;
         let method = args.method.clone();
         let result = match method.as_ref() {
+            crate::agent::handlers::vectra_chat::METHOD => {
+                crate::agent::handlers::vectra_chat::handle(self, &args).await
+            }
             "x.ai/getApiKey" | "x.ai/setApiKey" => {
                 crate::extensions::auth::handle(self, &args).await
             }
