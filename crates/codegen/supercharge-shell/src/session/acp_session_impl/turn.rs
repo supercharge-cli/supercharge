@@ -3036,6 +3036,7 @@ impl SessionActor {
             }
             self.persist_tool_definitions_artifact(&effective_tools)
                 .await;
+            self.fold_overflow_images_to_text().await;
             let build_req_start = std::time::Instant::now();
             let build_request_span =
                 supercharge_telemetry::region::Region::from_span(tracing::info_span!(

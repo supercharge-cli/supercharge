@@ -1219,9 +1219,8 @@ pub struct ImagesConfig {
     /// `none`: descriptions only, never `add_image`.
     #[serde(default)]
     pub keep_raw: supercharge_chat_state::KeepRawImages,
-    /// Hard ceiling on inline images per request (default 5). Older images are
-    /// replaced with text or a placeholder before the request is sent, so a long
-    /// tool-calling turn cannot exceed a model's image cap mid-turn.
+    /// Hard ceiling on inline images per request (default 5). Once a turn passes
+    /// it, the oldest images are described into text and the newest stay pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_per_request: Option<usize>,
 }

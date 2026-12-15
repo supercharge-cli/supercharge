@@ -1087,4 +1087,151 @@ impl SessionActor {
             descriptions.get(&drop.url).cloned()
         })
     }
+
+    /// Inside the tool loop, before the next model call: if this turn is over the
+    /// image cap, describe every older image into text and keep that text in the
+    /// conversation. The newest images stay pixels, then the same loop continues.
+    pub(super) async fn fold_overflow_images_to_text(&self) {
+        let cap = crate::config::load_effective_config()
+            .ok()
+            .and_then(|cfg| {
+                cfg.get("images")?
+                    .get("max_per_request")?
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+            })
+            .filter(|n| *n > 0)
+            .unwrap_or(supercharge_chat_state::image_budget::DEFAULT_MAX_INLINE_IMAGES);
+        let mut conv = self.chat_state_handle.get_conversation().await;
+        let overflow = supercharge_chat_state::image_budget::plan_inline_overflow(&conv, cap);
+        if overflow.is_empty() {
+            return;
+        }
+        let Some((client, model)) = self.image_describe_client().await else {
+            return;
+        };
+        let query = conv
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                supercharge_sampling_types::ConversationItem::User(user) => {
+                    Some(user_turn_text(user))
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut described: Vec<(usize, usize, bool, String)> = Vec::new();
+        let mut drop_pixels: Vec<(usize, usize)> = Vec::new();
+        for image in &overflow {
+            if !image.tool_result
+                && conv.get(image.item).is_some_and(|item| match item {
+                    supercharge_sampling_types::ConversationItem::User(user) => user
+                        .content
+                        .iter()
+                        .any(|part| match part {
+                            supercharge_sampling_types::ContentPart::Text { text } => {
+                                text.contains("<image_description>")
+                            }
+                            _ => false,
+                        }),
+                    _ => false,
+                })
+            {
+                drop_pixels.push((image.item, image.part));
+                continue;
+            }
+            let Some((mime, bytes)) =
+                crate::session::image_describe::split_data_url(&image.url)
+            else {
+                continue;
+            };
+            let source = if image.tool_result {
+                crate::session::image_describe::ImageDescribeSource::ToolResult
+            } else {
+                crate::session::image_describe::ImageDescribeSource::UserAttachment
+            };
+            match self
+                .image_describe_cache
+                .get_or_describe(
+                    client.clone(),
+                    &model,
+                    &bytes,
+                    &mime,
+                    None,
+                    &query,
+                    source,
+                    "",
+                )
+                .await
+            {
+                Ok(text) => described.push((
+                    image.item,
+                    image.part,
+                    image.tool_result,
+                    format!("[Image content] {text}"),
+                )),
+                Err(error) => {
+                    tracing::warn!(%error, "overflow image describe failed; request cap will drop the pixels");
+                }
+            }
+        }
+        if described.is_empty() && drop_pixels.is_empty() {
+            return;
+        }
+        let tool_drops: Vec<supercharge_chat_state::PendingToolImageDrop> = described
+            .iter()
+            .filter(|(_, _, tool, _)| *tool)
+            .map(|(item, part, _, text)| supercharge_chat_state::PendingToolImageDrop {
+                item: *item,
+                part: *part,
+                url: text.clone(),
+            })
+            .collect();
+        // `url` carries the description so the lookup does not need the data URL.
+        supercharge_chat_state::replace_tool_images_with_text(&mut conv, &tool_drops, |drop| {
+            Some(drop.url.clone())
+        });
+        let mut user_edits: Vec<(usize, usize, Option<String>)> = described
+            .into_iter()
+            .filter(|(_, _, tool, _)| !tool)
+            .map(|(item, part, _, text)| (item, part, Some(text)))
+            .collect();
+        user_edits.extend(drop_pixels.into_iter().map(|(item, part)| (item, part, None)));
+        user_edits.sort_by(|a, b| b.1.cmp(&a.1));
+        for (item, part, text) in user_edits {
+            let Some(supercharge_sampling_types::ConversationItem::User(user)) =
+                conv.get_mut(item)
+            else {
+                continue;
+            };
+            if part >= user.content.len() {
+                continue;
+            }
+            match text {
+                Some(text) => {
+                    user.content[part] = supercharge_sampling_types::ContentPart::Text {
+                        text: std::sync::Arc::<str>::from(text),
+                    };
+                }
+                None => {
+                    user.content.remove(part);
+                }
+            }
+        }
+        self.chat_state_handle.replace_conversation(conv);
+    }
+}
+
+fn user_turn_text(user: &supercharge_sampling_types::conversation::UserItem) -> String {
+    supercharge_chat_state::compaction_utils::extract_user_query(
+        &user
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                supercharge_sampling_types::ContentPart::Text { text } => Some(text.as_ref()),
+                supercharge_sampling_types::ContentPart::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }

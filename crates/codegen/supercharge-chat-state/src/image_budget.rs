@@ -336,6 +336,44 @@ pub fn inline_image_cap() -> usize {
     INLINE_IMAGE_CAP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// One inline image that would fall off [`cap_inline_images`]. Oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineOverflow {
+    pub item: usize,
+    pub part: usize,
+    pub url: String,
+    /// `true` when the image sits on a tool result (a screenshot or `read_file`).
+    pub tool_result: bool,
+}
+
+/// Images past `max_images`, oldest first. The newest `max_images` are omitted.
+pub fn plan_inline_overflow(items: &[ConversationItem], max_images: usize) -> Vec<InlineOverflow> {
+    let mut located = Vec::new();
+    for (item_idx, item) in items.iter().enumerate() {
+        let (parts, tool_result): (&[ContentPart], bool) = match item {
+            ConversationItem::User(user) => (&user.content, false),
+            ConversationItem::ToolResult(result) => (&result.images, true),
+            _ => continue,
+        };
+        for (part_idx, part) in parts.iter().enumerate() {
+            if let ContentPart::Image { url } = part {
+                located.push(InlineOverflow {
+                    item: item_idx,
+                    part: part_idx,
+                    url: url.as_ref().to_owned(),
+                    tool_result,
+                });
+            }
+        }
+    }
+    if located.len() <= max_images {
+        return Vec::new();
+    }
+    let drop_count = located.len() - max_images;
+    located.truncate(drop_count);
+    located
+}
+
 /// Force the newest `max_images` inline images and evict the rest, before the request
 /// is sent. Unlike [`apply_image_budget`] this is not size-triggered: it runs on every
 /// request so a long tool-calling turn cannot accumulate past a model's cap mid-turn,
@@ -543,6 +581,36 @@ mod cap_tests {
         assert!(!u.content.iter().any(|p| matches!(
             p, ContentPart::Text { text } if text.contains(IMAGE_COMPACT_PLACEHOLDER)
         )));
+    }
+
+    #[test]
+    fn plan_overflow_lists_every_image_past_the_cap_oldest_first() {
+        // Same order a tool loop accumulates: user shot, then two reads, then a new shot.
+        // Cap 2 must name both older images and leave the newest two out of the plan.
+        let items = vec![
+            user(vec![img("data:image/png;base64,U1")]),
+            ConversationItem::tool_result_with_images(
+                "c1",
+                "read a.png",
+                vec![img("data:image/png;base64,T1")],
+            ),
+            ConversationItem::tool_result_with_images(
+                "c2",
+                "read b.png",
+                vec![img("data:image/png;base64,T2")],
+            ),
+            user(vec![img("data:image/png;base64,U2")]),
+        ];
+        let plan = plan_inline_overflow(&items, 2);
+        assert_eq!(plan.len(), 2, "every image past the cap, not a per-step slice");
+        assert_eq!(plan[0].url, "data:image/png;base64,U1");
+        assert!(!plan[0].tool_result);
+        assert_eq!(plan[1].url, "data:image/png;base64,T1");
+        assert!(plan[1].tool_result);
+        assert!(plan.iter().all(|row| row.url != "data:image/png;base64,T2"));
+        assert!(plan.iter().all(|row| row.url != "data:image/png;base64,U2"));
+        assert!(plan_inline_overflow(&items, 4).is_empty());
+        assert_eq!(plan_inline_overflow(&items, 0).len(), 4);
     }
 
     #[test]

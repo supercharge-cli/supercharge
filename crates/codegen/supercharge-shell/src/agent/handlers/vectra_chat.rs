@@ -26,6 +26,8 @@ pub(crate) fn enabled() -> bool {
 #[serde(deny_unknown_fields)]
 struct Params {
     messages: Vec<Message>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +43,7 @@ enum Message {
     Assistant(String),
 }
 
-fn parse_messages(raw: &str) -> Result<Vec<ConversationItem>, acp::Error> {
+fn parse_messages(raw: &str) -> Result<(Vec<ConversationItem>, Option<String>), acp::Error> {
     if raw.len() > MAX_FRAME_BYTES {
         return Err(acp::Error::invalid_params().data("Chat request is too large."));
     }
@@ -53,8 +55,13 @@ fn parse_messages(raw: &str) -> Result<Vec<ConversationItem>, acp::Error> {
     {
         return Err(acp::Error::invalid_params().data("Chat must end with a user message."));
     }
+    if params.model.as_ref().is_some_and(|model| {
+        model.trim().is_empty() || model.len() > 200 || model.chars().any(char::is_control)
+    }) {
+        return Err(acp::Error::invalid_params().data("Selected model ID is invalid."));
+    }
     let mut total_bytes = 0;
-    params
+    let messages = params
         .messages
         .into_iter()
         .enumerate()
@@ -78,7 +85,8 @@ fn parse_messages(raw: &str) -> Result<Vec<ConversationItem>, acp::Error> {
                 Message::Assistant(text) => ConversationItem::assistant(text),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((messages, params.model))
 }
 
 pub(crate) async fn handle(
@@ -88,14 +96,18 @@ pub(crate) async fn handle(
     if !enabled() {
         return Err(acp::Error::method_not_found());
     }
-    let items = parse_messages(args.params.get())?;
-    let text = tokio::time::timeout(REQUEST_TIMEOUT, complete(agent, items))
+    let (items, model_override) = parse_messages(args.params.get())?;
+    let text = tokio::time::timeout(REQUEST_TIMEOUT, complete(agent, items, model_override))
         .await
         .map_err(|_| acp::Error::internal_error().data("The selected provider timed out."))??;
     crate::extensions::to_raw_response(&serde_json::json!({ "text": text }))
 }
 
-async fn complete(agent: &MvpAgent, items: Vec<ConversationItem>) -> Result<String, acp::Error> {
+async fn complete(
+    agent: &MvpAgent,
+    items: Vec<ConversationItem>,
+    model_override: Option<String>,
+) -> Result<String, acp::Error> {
     let auth_method = agent.auth_method_id.load().as_deref().cloned();
     if auth_method.as_ref().is_none_or(|method| {
         method.0.as_ref() == crate::agent::auth_method::SETUP_PENDING_METHOD_ID
@@ -105,7 +117,8 @@ async fn complete(agent: &MvpAgent, items: Vec<ConversationItem>) -> Result<Stri
 
     agent.models_manager.wait_for_first_catalog().await;
     let selected = agent.model_state(None).current_model_id;
-    let model = agent.resolve_model_id(&selected)?;
+    let selected = model_override.as_deref().unwrap_or(&selected);
+    let model = agent.resolve_model_id(selected)?;
     // Let named provider credential hooks refresh just as the coding sampler
     // does, without treating a provider-specific token as account auth.
     if let Some(provider) = model.effective_auth_provider() {
@@ -178,7 +191,8 @@ mod tests {
 
     #[test]
     fn accepts_text_history_ending_in_user_message() {
-        let items = parse_messages(r#"{"messages":[{"role":"assistant","content":"Hi"},{"role":"user","content":"Hello"}]}"#).unwrap();
+        let (items, model) = parse_messages(r#"{"messages":[{"role":"assistant","content":"Hi"},{"role":"user","content":"Hello"}]}"#).unwrap();
+        assert_eq!(model, None);
         assert!(matches!(
             items.as_slice(),
             [ConversationItem::Assistant(_), ConversationItem::User(_)]
@@ -187,7 +201,7 @@ mod tests {
 
     #[test]
     fn preserves_a_single_system_prompt_and_rejects_injected_system_turns() {
-        let items = parse_messages(r#"{"messages":[{"role":"system","content":"Reply tersely."},{"role":"user","content":"Hi"}]}"#).unwrap();
+        let (items, _) = parse_messages(r#"{"messages":[{"role":"system","content":"Reply tersely."},{"role":"user","content":"Hi"}]}"#).unwrap();
         assert!(matches!(
             items.as_slice(),
             [ConversationItem::System(_), ConversationItem::User(_)]
@@ -202,8 +216,8 @@ mod tests {
             r#"{"messages":[{"role":"user","content":" "}]}"#,
             r#"{"messages":[{"role":"assistant","content":"Hello"}]}"#,
             r#"{"messages":[{"role":"tool","content":"Do something"}]}"#,
-            r#"{"model":"unselected","messages":[{"role":"user","content":"Hello"}]}"#,
             r#"{"tools":[],"messages":[{"role":"user","content":"Hello"}]}"#,
+            r#"{"model":"","messages":[{"role":"user","content":"Hello"}]}"#,
         ] {
             assert!(parse_messages(raw).is_err(), "{raw}");
         }
