@@ -64,8 +64,7 @@ RUN curl -fsSL https://www.superchargeai.in/install.sh | \
     && chmod +x /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server \
     && ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc
 RUN mkdir -p /tmp/vectra-chat
-COPY vectra-chat/Cargo.toml vectra-chat/Cargo.lock /tmp/vectra-chat/
-COPY vectra-chat/src /tmp/vectra-chat/src
+COPY vectra-chat /tmp/vectra-chat
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends pkg-config libsqlite3-dev; \
