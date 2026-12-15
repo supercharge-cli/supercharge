@@ -117,8 +117,10 @@ async fn complete(
 
     agent.models_manager.wait_for_first_catalog().await;
     let selected = agent.model_state(None).current_model_id;
-    let selected = model_override.as_deref().unwrap_or(&selected);
-    let model = agent.resolve_model_id(selected)?;
+    let selected = model_override
+        .map(acp::ModelId::new)
+        .unwrap_or(selected);
+    let model = agent.resolve_model_id(&selected)?;
     // Let named provider credential hooks refresh just as the coding sampler
     // does, without treating a provider-specific token as account auth.
     if let Some(provider) = model.effective_auth_provider() {
