@@ -25,3 +25,11 @@ e2b template create "$template" -d Dockerfile \
   --memory-mb "${SUPERCHARGE_E2B_MEMORY_MB:-16384}"
 
 e2b template list | rg -F "$template"
+
+# Only the designated release build publishes the shared user-space runtime.
+if [[ -n "${VECTRA_RUNTIME_RELEASE_DIR:-}" ]]; then
+  cd "$OLDPWD"
+  : "${VECTRA_RUNTIME_UPLOAD_URL:?Set a scoped HTTPS PUT destination for the signed runtime}"
+  "${VECTRA_RUNTIME_CANARY:?Set the executable that validates the newly built template}" "$template"
+  bash "$cloud_infra/apps/gateway/publish-runtime.sh" "$VECTRA_RUNTIME_RELEASE_DIR"
+fi
