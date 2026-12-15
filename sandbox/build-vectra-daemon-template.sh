@@ -1,34 +1,27 @@
 #!/usr/bin/env bash
-# Build a template using the checked-out daemon and the CLI version pinned in its Dockerfile.
+# Build the Vectra-enabled E2B image in E2B Cloud. The Docker build compiles
+# vectra-chat remotely and downloads the matching published Supercharge release.
 set -euo pipefail
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
-template="${1:?Supply the E2B template alias to rebuild}"
-: "${E2B_API_KEY:?Set the E2B API key for the target account}"
-binary="$root/target-e2b-release/release/supercharge-superagent-server"
-if [ ! -x "$binary" ]; then
-  echo 'Build the daemon for Ubuntu 24.04 in target-e2b-release before running this script.' >&2
+template="${1:?Supply a new E2B template alias (use a QA alias before rollout)}"
+cloud_infra="${2:-$root/cloud-infra}"
+source="$cloud_infra/tools/vectra-chat"
+if [ ! -f "$source/Cargo.toml" ] || [ ! -f "$source/Cargo.lock" ] || [ ! -d "$source/src" ]; then
+  echo "Vectra CLI source not found at $source" >&2
   exit 1
 fi
+
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-cp -a "$root/sandbox/e2b-agent-template/"{browser-runtime,wake-http,plugin-api,entrypoint.sh,Dockerfile} "$stage/"
-cp "$binary" "$stage/daemon-patched"
-python3 - "$stage/Dockerfile" <<'PY'
-from pathlib import Path
-import sys
-path = Path(sys.argv[1]); source = path.read_text()
-old = '''    && curl -fsSL --retry 5 -o /usr/local/bin/supercharge-superagent-server \\
-      "https://github.com/supercharge-cli/supercharge-releases/releases/download/v${SUPERCHARGE_VERSION}/supercharge-superagent-server-linux-x86_64" \\
-    && chmod +x /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server \\
-    && ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc'''
-new = '''    && chmod +x /usr/local/bin/supercharge \\
-    && ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc
-COPY daemon-patched /usr/local/bin/supercharge-superagent-server'''
-if old not in source:
-    raise SystemExit('Template installer changed; inspect it before rebuilding.')
-path.write_text(source.replace(old, new, 1))
-PY
-printf 'Daemon SHA-256: '
-sha256sum "$binary" | cut -d' ' -f1
+cp -a "$root/sandbox/e2b-agent-template/." "$stage/"
+mkdir -p "$stage/vectra-chat"
+cp "$source/Cargo.toml" "$source/Cargo.lock" "$stage/vectra-chat/"
+cp -a "$source/src" "$stage/vectra-chat/"
+
 cd "$stage"
-e2b template create "$template" -d Dockerfile --cpu-count "${SUPERCHARGE_E2B_CPU_COUNT:-8}" --memory-mb "${SUPERCHARGE_E2B_MEMORY_MB:-8192}"
+e2b template create "$template" -d Dockerfile \
+  --cpu-count "${SUPERCHARGE_E2B_CPU_COUNT:-16}" \
+  --memory-mb "${SUPERCHARGE_E2B_MEMORY_MB:-16384}"
+
+e2b template list | rg -F "$template"

@@ -7,7 +7,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates openssl curl git git-lfs jq openssh-client \
+    ca-certificates openssl curl git git-lfs jq openssh-client libsqlite3-0 \
     python3 python3-venv build-essential xz-utils tar ripgrep fd-find fzf tree \
     tmux lsof psmisc unzip zip wget rsync procps less sudo acl util-linux \
     fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 \
@@ -55,7 +55,7 @@ RUN set -e; \
 
 # Public installer places the latest CLI on PATH. The daemon is the matching
 # release asset; the installer script only ships the terminal binary.
-ARG SUPERCHARGE_VERSION=1.4.22
+ARG SUPERCHARGE_VERSION=1.4.81
 RUN curl -fsSL https://www.superchargeai.in/install.sh | \
       env SUPERCHARGE_BIN_DIR=/usr/local/bin SUPERCHARGE_NO_MODIFY_PATH=1 \
       SUPERCHARGE_VERSION=${SUPERCHARGE_VERSION} HOME=/root bash \
@@ -63,6 +63,24 @@ RUN curl -fsSL https://www.superchargeai.in/install.sh | \
       "https://github.com/supercharge-cli/supercharge-releases/releases/download/v${SUPERCHARGE_VERSION}/supercharge-superagent-server-linux-x86_64" \
     && chmod +x /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server \
     && ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc
+RUN mkdir -p /tmp/vectra-chat
+COPY vectra-chat/Cargo.toml vectra-chat/Cargo.lock /tmp/vectra-chat/
+COPY vectra-chat/src /tmp/vectra-chat/src
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends pkg-config libsqlite3-dev; \
+    RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo \
+      sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain 1.94.0'; \
+    PATH=/tmp/cargo/bin:$PATH CARGO_HOME=/tmp/cargo RUSTUP_HOME=/tmp/rustup \
+      cargo build --locked --release --manifest-path /tmp/vectra-chat/Cargo.toml; \
+    install -m 0755 /tmp/vectra-chat/target/release/vectra-chat /usr/local/bin/vectra-chat; \
+    /usr/local/bin/vectra-chat --version; \
+    for profile in /root/.profile /root/.bashrc /root/.bash_profile /root/.zshenv; do \
+      if [ -f "$profile" ]; then sed -i '\|/tmp/cargo/env|d' "$profile"; fi; \
+    done; \
+    rm -rf /tmp/vectra-chat /tmp/cargo /tmp/rustup; \
+    apt-get purge -y --auto-remove pkg-config libsqlite3-dev; \
+    rm -rf /var/lib/apt/lists/*
 COPY wake-http /opt/vectra/wake-http
 COPY entrypoint.sh /opt/vectra/entrypoint.sh
 # Isolated Plugin API: pinned Node 22 runtime (>=22.16), the root-only
@@ -87,7 +105,7 @@ RUN chmod +x /usr/local/bin/supercharge-superagent-server /usr/local/bin/superch
     /opt/vectra/browser-runtime/start.sh \
     && chmod -R go-w /opt/vectra/plugin-api \
     && mkdir -p /var/lib/superagent /var/lib/superagent/plugin-control /run/vectra-plugin-bindings \
-    && echo "1.4.22" > /var/lib/superagent/e2b-version \
+    && echo "${SUPERCHARGE_VERSION}" > /var/lib/superagent/e2b-version \
     && chown -R user:$(id -gn user) /var/lib/superagent /opt/vectra/wake-http /opt/vectra/browser-runtime /home/user \
     && chown root:root /var/lib/superagent/plugin-control /opt/vectra/plugin-api \
     && chmod -R go-w /var/lib/superagent/plugin-control /opt/vectra/plugin-api \
@@ -113,7 +131,7 @@ ENV SUPERAGENT_CONTROL_STATE=/home/user/.supercharge/state/controls.json
 ENV SUPERAGENT_GATEWAY_STATE=/home/user/.supercharge/state/gateway-state.json
 ENV SUPERAGENT_E2B_SESSION_STATE=/home/user/.supercharge/state/e2b-sessions.json
 ENV SUPERAGENT_E2B_WORKSPACE_ROOT=/home/user/workspace
-ENV SUPERCHARGE_E2B_IMAGE_VERSION=1.4.22
+ENV SUPERCHARGE_E2B_IMAGE_VERSION=${SUPERCHARGE_VERSION}
 ENV SUPERCHARGE_RUNTIME_MODE=e2b
 ENV SUPERAGENT_AGENT_BINARY=/usr/local/bin/supercharge
 ENV SUPERAGENT_DAEMON_COMMAND=/usr/local/bin/supercharge-superagent-server
