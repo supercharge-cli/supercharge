@@ -264,6 +264,7 @@ fn build_fork_placeholder(
             auto_mode: inherit_auto_mode(app),
             prompt_history: Vec::new(),
             prompt_history_loading: false,
+            plan_quota: None,
             loading_replay: false,
             restore_degree: None,
             rate_limited: false,

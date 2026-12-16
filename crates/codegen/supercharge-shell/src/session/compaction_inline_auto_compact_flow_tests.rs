@@ -1828,6 +1828,7 @@ fn api_error_with_context_window(context_window: u64) -> supercharge_sampler::Sa
             context_window: Some(context_window),
             max_completion_tokens: None,
             models_etag: None,
+            plan_quota: None,
         }),
         empty_response_context: None,
         doom_loop_triggers: None,

@@ -18,7 +18,6 @@ pub struct ModelMetadata {
     pub resolved_model_id: Option<String>,
     pub model_fingerprint: Option<String>,
 }
-
 /// Refusal reply for [`ChatStateCommand::RepairHistory`]: a turn was in
 /// flight, and in-flight tool calls must not be treated as dangling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +134,11 @@ pub enum ChatStateCommand {
 
     /// Update the sampling config (e.g., model switch).
     UpdateSamplingConfig { config: Box<SamplingConfig> },
+
+    /// Record the plan usage the provider reported in response headers.
+    UpdatePlanQuota {
+        quota: supercharge_sampling_types::PlanQuota,
+    },
 
     /// Track that the agent edited a file path.
     RecordAgentEditedPath { path: String },
@@ -304,6 +308,11 @@ pub enum ChatStateCommand {
 
     GetLastModelMetadata {
         reply: oneshot::Sender<ModelMetadata>,
+    },
+
+    /// Latest plan usage reported by the provider, if any.
+    GetPlanQuota {
+        reply: oneshot::Sender<Option<supercharge_sampling_types::PlanQuota>>,
     },
 
     /// Take the accumulated turn messages and end the capture.

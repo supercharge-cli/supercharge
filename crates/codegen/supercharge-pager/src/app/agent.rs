@@ -679,6 +679,9 @@ pub struct AgentSession {
     pub prompt_history: Vec<String>,
     /// True until the session's startup/load `x.ai/prompt_history` fetch completes.
     pub prompt_history_loading: bool,
+    /// Subscription plan usage the provider last reported (Codex `x-codex-*`).
+    /// Refreshed with session info; drives the footer usage label and `/credits`.
+    pub plan_quota: Option<supercharge_shell::sampling::error::PlanQuota>,
     /// Session is currently replaying historical updates from `session/load`.
     /// Used to suppress live-style redraw/render work until the load completes.
     pub loading_replay: bool,
@@ -1078,6 +1081,7 @@ mod tests {
             auto_mode: false,
             prompt_history: Vec::new(),
             prompt_history_loading: false,
+            plan_quota: None,
             loading_replay: false,
             restore_degree: None,
             rate_limited: false,

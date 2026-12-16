@@ -578,6 +578,7 @@ pub(super) fn handle_context_info_complete(
         }
         let model = info.data.model.as_deref().unwrap_or("unknown").to_string();
         let snapshot = info.data.context;
+        agent.session.plan_quota = info.data.plan_quota.clone();
         agent.apply_full_context_info(snapshot.clone());
         if let Some(state) = usage_modal_state_mut(agent) {
             state.context = Some(crate::scrollback::blocks::ContextInfoBlock::new(
@@ -641,6 +642,16 @@ pub(super) fn dispatch_open_tutorial(app: &mut AppView) -> Vec<Effect> {
 }
 
 pub(super) fn dispatch_show_mistral_credits(app: &mut AppView) -> Vec<Effect> {
+    // A Codex subscription reports plan usage in response headers, which the
+    // session already holds; there is no billing endpoint to fetch, so render it
+    // directly instead of opening a second network path.
+    if let Some(quota) = app
+        .active_agent()
+        .and_then(|agent| agent.session.plan_quota.clone())
+    {
+        let content = supercharge_shell::agent::codex_credits::codex_credits_report(Some(&quota));
+        return dispatch_credits_body(app, content);
+    }
     if app.screen_mode.is_minimal() {
         return vec![Effect::FetchMistralCredits];
     }
@@ -650,6 +661,26 @@ pub(super) fn dispatch_show_mistral_credits(app: &mut AppView) -> Vec<Effect> {
         crate::slash::commands::credits::loading_body(0),
     );
     vec![Effect::FetchMistralCredits]
+}
+
+/// Show an already-resolved `/credits` body: a doc modal normally, a scrollback
+/// block in minimal mode (which has no modal surface).
+fn dispatch_credits_body(app: &mut AppView, content: String) -> Vec<Effect> {
+    if !app.screen_mode.is_minimal() {
+        dispatch_show_release_notes(
+            app,
+            crate::slash::commands::credits::MODAL_TITLE.to_string(),
+            content,
+        );
+        return vec![];
+    }
+    let ActiveView::Agent(id) = app.active_view else {
+        return vec![];
+    };
+    if let Some(agent) = app.agents.get_mut(&id) {
+        push_and_page_flip(&mut agent.scrollback, RenderBlock::system(content));
+    }
+    vec![]
 }
 
 pub(super) fn dispatch_show_release_notes(

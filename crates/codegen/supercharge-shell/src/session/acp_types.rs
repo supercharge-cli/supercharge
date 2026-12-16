@@ -536,6 +536,10 @@ pub struct SessionInfoData {
     #[serde(default)]
     pub turn_index: u64,
     pub context: ContextInfo,
+    /// Subscription plan usage the provider last reported in response headers.
+    /// Absent for API-key providers, which report billing instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_quota: Option<supercharge_sampling_types::PlanQuota>,
 }
 
 pub fn model_display_name(

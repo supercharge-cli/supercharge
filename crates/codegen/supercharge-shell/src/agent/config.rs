@@ -4578,11 +4578,16 @@ impl ModelEntry {
         }
         self.auth_provider.as_ref()
     }
-    /// `true` when the model has a non-empty `api_key`, an `env_key` that resolves to a non-empty value, or a named auth provider.
-    /// Probes `std::env::var` at call time: result is not stable across env changes.
+    /// `true` when the model has a non-empty `api_key`, an `env_key` that resolves to a non-empty value, a named auth provider, or a saved Codex login.
+    /// Probes `std::env::var` and the Codex auth file at call time: result is not stable across changes.
     /// Never executes a provider command.
     pub(crate) fn has_own_credentials(&self) -> bool {
-        self.own_credential().is_some() || self.auth_provider.is_some()
+        self.own_credential().is_some()
+            || self.auth_provider.is_some()
+            // The ChatGPT plan login is stored in `~/.codex/auth.json`, not in config,
+            // so a Codex model has no key of its own but is still usable once signed in.
+            || (crate::agent::codex_oauth::covers_base_url(&self.base_url)
+                && crate::agent::codex_oauth::signed_in())
     }
 }
 impl std::ops::Deref for ModelEntry {
@@ -5274,8 +5279,14 @@ pub(crate) fn sampling_config_for_model(
     let info = model.info();
     let model_name = info.model.clone();
     let max_completion_tokens = info.max_completion_tokens;
-    let temperature = info.temperature;
-    let top_p = info.top_p;
+    // The ChatGPT Codex backend rejects sampling params outright
+    // (`{"detail":"Unsupported parameter: temperature"}`), so never forward them.
+    // Match either URL: credentials may resolve a proxied base while the model
+    // keeps `chatgpt.com`.
+    let codex_backend = crate::agent::codex_oauth::covers_base_url(&credentials.base_url)
+        || crate::agent::codex_oauth::covers_base_url(&info.base_url);
+    let temperature = if codex_backend { None } else { info.temperature };
+    let top_p = if codex_backend { None } else { info.top_p };
     let mut extra_headers = info.extra_headers.clone();
     inject_url_derived_headers(
         &mut extra_headers,

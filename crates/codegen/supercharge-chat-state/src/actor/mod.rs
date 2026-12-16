@@ -252,6 +252,12 @@ impl ChatStateActor {
             ChatStateCommand::UpdateSamplingConfig { config } => {
                 self.state.sampling_config = *config;
             }
+            ChatStateCommand::UpdatePlanQuota { quota } => {
+                self.state.plan_quota = Some(quota);
+            }
+            ChatStateCommand::GetPlanQuota { reply } => {
+                let _ = reply.send(self.state.plan_quota.clone());
+            }
             ChatStateCommand::RecordAgentEditedPath { path } => {
                 self.state.agent_edited_paths.insert(path);
             }

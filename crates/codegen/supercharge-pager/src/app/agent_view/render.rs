@@ -2361,7 +2361,14 @@ impl AgentView {
                 self.chat_kind,
             )
         });
-        let usage_warning_text: Option<String> = warning.as_ref().map(|(t, _)| t.clone());
+        let usage_warning_text: Option<String> = warning
+            .as_ref()
+            .map(|(t, _)| t.clone())
+            .or_else(|| {
+                self.session.plan_quota.as_ref().and_then(|quota| {
+                    supercharge_shell::agent::codex_credits::codex_usage_status(quota)
+                })
+            });
         let usage_warning = usage_warning_text.as_deref();
         let usage_warning_critical = warning.is_some_and(|(_, critical)| critical);
         let model_label = match self.session.models.reasoning_effort {

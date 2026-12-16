@@ -141,6 +141,9 @@ pub(crate) struct ChatState {
     pub conversation: Vec<ConversationItem>,
     /// Current sampling configuration (model, context window, etc.).
     pub sampling_config: SamplingConfig,
+    /// Latest subscription plan usage reported by the provider (Codex `x-codex-*`
+    /// headers). Last value wins; `None` until a response carries one.
+    pub plan_quota: Option<supercharge_sampling_types::PlanQuota>,
     /// Current prompt index (incremented per user turn).
     pub prompt_index: usize,
     /// Cached prompt texts for rewind preview.
@@ -228,6 +231,7 @@ impl ChatState {
         Self {
             conversation,
             sampling_config,
+            plan_quota: None,
             prompt_index: 0,
             prompt_texts: Vec::new(),
             total_tokens: initial_tokens,

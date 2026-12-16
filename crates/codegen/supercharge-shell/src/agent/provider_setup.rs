@@ -117,13 +117,8 @@ pub struct SetupProviderProfile {
 }
 
 /// Built-in provider profiles, plus a Custom row in the TUI.
-/// The codex (ChatGPT browser sign-in) profile stays findable via [`find_setup_provider`]
-/// for saved configs but is hidden from the picker: the ChatGPT codex backend streams
-/// SSE events (`response.metadata`) supercharge's parser rejects.
 pub fn setup_provider_profiles() -> impl Iterator<Item = &'static SetupProviderProfile> {
-    SETUP_PROVIDERS
-        .iter()
-        .filter(|profile| profile.id != crate::agent::codex_oauth::CODEX_PROVIDER_ID)
+    SETUP_PROVIDERS.iter()
 }
 
 /// Whether a built-in provider works without an API key: its default endpoint is a
@@ -697,6 +692,21 @@ pub fn fetch_setup_provider_catalog(
     let api_key = catalog_fetch_api_key(&toml_config);
     let format = setup_wire_format_from_config(&toml_config);
     let provider_id = setup_profile_id_from_config(&toml_config);
+    // A ChatGPT plan login has no API key; its catalog needs the OAuth bearer.
+    let codex_bearer = crate::agent::codex_oauth::covers_base_url(&normalized)
+        .then(crate::agent::codex_oauth::resolve_access_token)
+        .transpose()
+        .map_err(|error| ProviderSetupError::Io(error.to_string()))?;
+    if let Some(bearer) = codex_bearer.as_deref() {
+        let models = crate::agent::codex_oauth::fetch_models(bearer)
+            .map_err(ProviderSetupError::Io)?;
+        return Ok(provider_models_to_catalog(
+            models,
+            &normalized,
+            "",
+            format,
+        ));
+    }
     let list_url = endpoints
         .models_list_url
         .as_deref()
@@ -4571,13 +4581,16 @@ mod tests {
                 "zenllm",
                 "wiro",
                 "free-ai",
+                "opencode-go",
+                "opencode-zen",
                 "agentrouter",
                 "nous",
                 "ollama",
+                "codex",
                 "lmstudio",
             ]
         );
-        assert!(!ids.contains(&"codex"));
+        assert!(ids.contains(&"codex"));
         assert!(find_setup_provider("codex").is_some());
     }
 

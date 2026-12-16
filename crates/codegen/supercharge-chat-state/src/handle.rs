@@ -232,6 +232,18 @@ impl ChatStateHandle {
         });
     }
 
+    /// Record the plan usage the provider reported in response headers.
+    pub fn update_plan_quota(&self, quota: supercharge_sampling_types::PlanQuota) {
+        let _ = self.cmd_tx.send(ChatStateCommand::UpdatePlanQuota { quota });
+    }
+
+    /// Latest plan usage, or `None` when the provider has not reported any.
+    pub async fn get_plan_quota(&self) -> Option<supercharge_sampling_types::PlanQuota> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.cmd_tx.send(ChatStateCommand::GetPlanQuota { reply });
+        rx.await.unwrap_or_default()
+    }
+
     /// Track that the agent edited a file path.
     pub fn record_agent_edited_path(&self, path: String) {
         let _ = self

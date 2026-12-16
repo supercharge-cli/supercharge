@@ -633,6 +633,7 @@ pub(super) fn handle_session_notification_with_origin(
                     auto_mode: false,
                     prompt_history: Vec::new(),
                     prompt_history_loading: false,
+                    plan_quota: None,
                     loading_replay: false,
                     restore_degree: None,
                     rate_limited: false,

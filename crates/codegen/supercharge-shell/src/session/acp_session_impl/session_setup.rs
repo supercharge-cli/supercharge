@@ -529,6 +529,9 @@ impl SessionActor {
         if let Some(ref etag) = metadata.models_etag {
             self.models_manager.refresh_if_new_etag(etag.clone()).await;
         }
+        if let Some(quota) = metadata.plan_quota.clone() {
+            self.chat_state_handle.update_plan_quota(quota);
+        }
         let current_config = match self.chat_state_handle.get_sampling_config().await {
             Some(cfg) => cfg,
             None => return,
@@ -672,6 +675,7 @@ impl SessionActor {
                 auto_compact_threshold_percent: self.compaction.threshold_percent.get(),
                 usage_categories,
             },
+            plan_quota: self.chat_state_handle.get_plan_quota().await,
         }
     }
     /// Build the `/context` usage rows for the skills listing, the workflow listing, the MCP server listing, and AGENTS.md.

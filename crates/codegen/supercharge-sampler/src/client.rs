@@ -31,7 +31,7 @@ use supercharge_sampling_types::error::{
 use supercharge_sampling_types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ConversationRequest,
     ConversationResponse, CreateResponseWrapper, DEFAULT_EXACT_REPETITION_MIN_TOKENS,
-    DOOM_LOOP_CHECK_HEADER, EXACT_REPETITION_CHECK_HEADER, MessagesRequestWrapper,
+    DOOM_LOOP_CHECK_HEADER, EXACT_REPETITION_CHECK_HEADER, MessagesRequestWrapper, PlanQuota,
     ResponseModelMetadata, Result, SamplingError, SentCredential, build_messages_request,
     is_check_event, messages, rs,
 };
@@ -253,6 +253,23 @@ fn is_transport_event(event_name: &str, data: &str) -> bool {
     is_transport_type(data.trim_matches('"')) || is_transport_type(event_name.trim())
 }
 
+/// Events the ChatGPT Codex backend emits that async-openai's typed enum does not
+/// model (it carries a moderation blob, not generation data). Swallowed so the
+/// stream keeps going; verified against a live Plus account on 2026-12-16.
+fn is_ignorable_responses_event(event_name: &str, data: &str) -> bool {
+    fn is_ignorable(value: &str) -> bool {
+        matches!(value.trim(), "response.metadata" | "response.heartbeat")
+    }
+
+    if is_ignorable(event_name) {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(data.trim())
+        .ok()
+        .and_then(|value| value.get("type").and_then(|t| t.as_str()).map(is_ignorable))
+        .unwrap_or(false)
+}
+
 /// On `response.completed` / `response.incomplete`, rewrite `usage.total_tokens` to the live context length from `context_details`.
 /// Billing fields stay on the cumulative wire values, so telemetry is unaffected.
 fn apply_terminal_event_overrides(event: &mut rs::ResponseStreamEvent, data: &str) {
@@ -357,15 +374,74 @@ fn extract_model_metadata(headers: &reqwest::header::HeaderMap) -> Option<Respon
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    if context_window.is_some() || max_completion_tokens.is_some() || models_etag.is_some() {
+    let plan_quota = extract_plan_quota(headers);
+
+    if context_window.is_some()
+        || max_completion_tokens.is_some()
+        || models_etag.is_some()
+        || plan_quota.is_some()
+    {
         Some(ResponseModelMetadata {
             context_window,
             max_completion_tokens,
             models_etag,
+            plan_quota,
         })
     } else {
         None
     }
+}
+
+/// Subscription plan usage from `x-codex-*` response headers.
+///
+/// The Codex backend reports quota on every 200 and 429, in both the 5-hour
+/// (`primary`) and weekly (`secondary`) windows. Absent or unparsable headers
+/// yield `None` rather than zeroes, so a provider that sends nothing never
+/// renders as "0% used".
+fn extract_plan_quota(headers: &reqwest::header::HeaderMap) -> Option<PlanQuota> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let number = |name: &str| header(name).and_then(|s| s.trim().parse::<f64>().ok());
+    let integer = |name: &str| {
+        header(name)
+            .and_then(|s| s.trim().parse::<i64>().ok())
+    };
+
+    let quota = PlanQuota {
+        plan_type: header("x-codex-plan-type").map(str::to_owned),
+        primary_used_percent: number("x-codex-primary-used-percent"),
+        primary_reset_at: reset_at(headers, "primary"),
+        primary_window_minutes: integer("x-codex-primary-window-minutes")
+            .and_then(|v| u64::try_from(v).ok()),
+        secondary_used_percent: number("x-codex-secondary-used-percent"),
+        secondary_reset_at: reset_at(headers, "secondary"),
+        secondary_window_minutes: integer("x-codex-secondary-window-minutes")
+            .and_then(|v| u64::try_from(v).ok()),
+        credits_balance: integer("x-codex-credits-balance"),
+    };
+
+    quota.has_usage().then_some(quota)
+}
+
+/// Absolute reset time for a quota window. The backend sends both `*-reset-at`
+/// (unix seconds) and `*-reset-after-seconds` (relative); prefer the absolute,
+/// and derive one from the other when only the relative form arrives.
+fn reset_at(headers: &reqwest::header::HeaderMap, window: &str) -> Option<u64> {
+    let absolute = headers
+        .get(&format!("x-codex-{window}-reset-at"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if absolute.is_some() {
+        return absolute;
+    }
+    let after = headers
+        .get(&format!("x-codex-{window}-reset-after-seconds"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(now.saturating_add(after))
 }
 
 /// Wrapper for streaming chat completion requests that adds `stream` and `stream_options` without modifying the original `ChatCompletionRequest`.
@@ -1673,12 +1749,22 @@ impl SamplingClient {
             request.inner.model = Some(self.defaults.model.clone());
         }
 
-        if request.inner.temperature.is_none() {
-            request.inner.temperature = self.defaults.temperature;
-        }
-
-        if request.inner.top_p.is_none() {
-            request.inner.top_p = self.defaults.top_p;
+        // The ChatGPT codex backend 400s on any sampling parameter
+        // (`Unsupported parameter: temperature`), so never send one there.
+        let codex_backend = reqwest::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|host| host == "chatgpt.com");
+        if codex_backend {
+            request.inner.temperature = None;
+            request.inner.top_p = None;
+        } else {
+            if request.inner.temperature.is_none() {
+                request.inner.temperature = self.defaults.temperature;
+            }
+            if request.inner.top_p.is_none() {
+                request.inner.top_p = self.defaults.top_p;
+            }
         }
 
         if request.inner.max_output_tokens.is_none() {
@@ -2035,7 +2121,9 @@ impl SamplingClient {
                             Some(None)
                         } else if let Some(stream_error) = try_parse_stream_error(data) {
                             Some(Some(Err(stream_error)))
-                        } else if is_transport_event(&event.event, data) {
+                        } else if is_transport_event(&event.event, data)
+                            || is_ignorable_responses_event(&event.event, data)
+                        {
                             Some(None)
                         } else {
                             Some(Some(deserialize_response_event(data)))
@@ -4065,6 +4153,42 @@ mod tests {
         let error = deserialize_response_event(r#"{"type":"keepalive"}"#)
             .expect_err("transport events must be filtered before typed deserialization");
         assert!(matches!(error, SamplingError::Serialization(_)));
+    }
+
+    /// A real ChatGPT Plus stream (captured 2026-12-16) carries `response.metadata`,
+    /// which async-openai's enum does not model. The boundary filter must swallow it
+    /// while every other event still parses.
+    #[test]
+    fn real_codex_stream_events_survive_the_boundary_filter() {
+        const STREAM: &str = include_str!("../tests/fixtures/codex_plus_stream.sse");
+
+        let mut seen = std::collections::HashSet::new();
+        let mut parsed = 0usize;
+        let mut ignored = Vec::new();
+        for line in STREAM.lines() {
+            let Some(data) = line.strip_prefix("data: ").map(str::trim) else {
+                continue;
+            };
+            if data.is_empty() || data.starts_with('[') {
+                continue;
+            }
+            let kind = serde_json::from_str::<serde_json::Value>(data)
+                .ok()
+                .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+                .unwrap_or_default();
+            if !seen.insert(kind.clone()) {
+                continue;
+            }
+            if is_ignorable_responses_event("", data) {
+                ignored.push(kind);
+                continue;
+            }
+            deserialize_response_event(data).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            parsed += 1;
+        }
+
+        assert!(ignored.contains(&"response.metadata".to_owned()));
+        assert_eq!(parsed, 9, "expected 9 typed events, ignored {ignored:?}");
     }
 
     /// `response.completed` carrying `usage.context_details.{input_tokens, output_tokens}` rewrites `usage.total_tokens` in place.

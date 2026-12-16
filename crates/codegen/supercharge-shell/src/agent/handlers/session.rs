@@ -114,6 +114,7 @@ async fn handle_session_info(
                 crate::util::config::DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
             ..ContextInfo::default()
         },
+        plan_quota: None,
     });
 
     data.model_display_name = agent

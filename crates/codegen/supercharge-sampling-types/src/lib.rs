@@ -23,7 +23,7 @@ pub use self::doom_loop::{
     EXACT_REPETITION_CHECK_HEADER, is_check_event, peek_doom_loop,
 };
 pub use self::error::{
-    ApiErrorCode, EmptyReason, EmptyResponseContext, INVALID_IMAGE_ERROR_CODE,
+    ApiErrorCode, EmptyReason, EmptyResponseContext, INVALID_IMAGE_ERROR_CODE, PlanQuota,
     ResponseModelMetadata, Result, SamplingError, SentCredential, is_context_length_error,
     is_retryable_api_status, is_size_overflow_error_code, parse_error_code, status_user_message,
     user_facing_api_error_message,

@@ -50,6 +50,7 @@ async fn model_switch_relabels_live_agent_and_system_head() {
                     context_window: Some(512_000),
                     max_completion_tokens: None,
                     models_etag: None,
+                    plan_quota: None,
                 })
                 .await;
             let sampling = actor.chat_state_handle.get_sampling_config().await.unwrap();

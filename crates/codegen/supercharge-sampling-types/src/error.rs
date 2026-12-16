@@ -66,6 +66,48 @@ pub struct ResponseModelMetadata {
     pub max_completion_tokens: Option<u32>,
     /// `x-models-etag`: triggers model catalog refresh when changed.
     pub models_etag: Option<String>,
+    /// Subscription plan quota, when the provider reports it in headers. Only the
+    /// ChatGPT Codex backend does today (`x-codex-*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_quota: Option<PlanQuota>,
+}
+
+/// Plan usage windows a subscription provider reports on each response.
+///
+/// The Codex backend sends a 5-hour and a weekly window; another provider could
+/// send one. Percentages are what the provider computed, never recomputed here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanQuota {
+    /// Plan slug as the provider names it (`plus`, `pro`, `team`, …).
+    pub plan_type: Option<String>,
+    /// Short window (Codex: 5 hours).
+    pub primary_used_percent: Option<f64>,
+    /// Unix seconds when the short window resets.
+    pub primary_reset_at: Option<u64>,
+    pub primary_window_minutes: Option<u64>,
+    /// Long window (Codex: 7 days).
+    pub secondary_used_percent: Option<f64>,
+    pub secondary_reset_at: Option<u64>,
+    pub secondary_window_minutes: Option<u64>,
+    /// Remaining purchased credits, when the provider reports them separately.
+    pub credits_balance: Option<i64>,
+}
+
+impl PlanQuota {
+    /// Whether any usage figure arrived. A plan name alone is not usage.
+    pub fn has_usage(&self) -> bool {
+        self.primary_used_percent.is_some() || self.secondary_used_percent.is_some()
+    }
+
+    /// The window that should drive a single-value display: the more consumed of
+    /// the two, since that is the limit a user will hit first.
+    pub fn binding_used_percent(&self) -> Option<f64> {
+        match (self.primary_used_percent, self.secondary_used_percent) {
+            (Some(primary), Some(secondary)) => Some(primary.max(secondary)),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Wire-credential provenance of a request that failed authentication. A 401 for a request that went out with no

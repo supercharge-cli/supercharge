@@ -593,6 +593,85 @@ pub(crate) fn covers_base_url(base_url: &str) -> bool {
     host_of(base_url).is_some_and(|host| host == "chatgpt.com")
 }
 
+/// One UUID per process, reused for every Codex request (the CLI does the same).
+fn session_id() -> String {
+    static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string()).clone()
+}
+
+/// Codex CLI version sent as `client_version`. The backend gates newer models on it.
+const CLIENT_VERSION: &str = "0.160.0";
+
+/// Models this plan can use, from `GET /backend-api/codex/models`.
+///
+/// The response is `{"models":[{slug, display_name, visibility, ...}]}`; entries
+/// with `visibility: "hide"` are internal and excluded. Falls back to
+/// [`CURATED_MODELS`] when the call fails, so setup still completes offline.
+pub fn fetch_models(bearer: &str) -> Result<Vec<crate::agent::provider_setup::ProviderModel>, String> {
+    let client = http_client()?;
+    let mut request = client
+        .get(format!(
+            "{CHATGPT_CODEX_BASE_URL}/models?client_version={CLIENT_VERSION}"
+        ))
+        .bearer_auth(bearer)
+        .header("originator", "codex_cli_rs")
+        .header("Accept", "application/json");
+    if let Some(account_id) = load_auth()
+        .and_then(|auth| auth.tokens)
+        .map(|tokens| tokens.account_id)
+        .filter(|id| !id.trim().is_empty())
+    {
+        request = request.header("chatgpt-account-id", account_id);
+    }
+
+    let parsed = request
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(reqwest::blocking::Response::json::<serde_json::Value>)
+        .map_err(|error| format!("could not list Codex models: {error}"))
+        .ok();
+
+    let mut models: Vec<crate::agent::provider_setup::ProviderModel> = parsed
+        .as_ref()
+        .and_then(|value| value.get("models"))
+        .and_then(|list| list.as_array())
+        .map(|list| {
+            list.iter()
+                .filter(|item| {
+                    item.get("visibility").and_then(|v| v.as_str()) != Some("hide")
+                })
+                .filter_map(|item| {
+                    let id = item.get("slug").and_then(|v| v.as_str())?.to_owned();
+                    let name = item
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&id)
+                        .to_owned();
+                    Some(crate::agent::provider_setup::ProviderModel {
+                        id,
+                        name,
+                        supports_thinking: true,
+                        context_window: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if models.is_empty() {
+        models = CURATED_MODELS
+            .iter()
+            .map(|id| crate::agent::provider_setup::ProviderModel {
+                id: (*id).to_owned(),
+                name: (*id).to_owned(),
+                supports_thinking: true,
+                context_window: None,
+            })
+            .collect();
+    }
+    Ok(models)
+}
+
 /// Feeds the current Codex access token to every request against the ChatGPT
 /// codex backend, refreshing it in `auth.json` when it nears expiry.
 #[derive(Debug, Default)]
@@ -618,6 +697,33 @@ impl DynamicCredentialSource for CodexCredentialSource {
         auth.tokens
             .map(|t| t.access_token)
             .filter(|t| !t.trim().is_empty())
+    }
+
+    /// Headers the Codex backend routes by alongside the bearer. `originator` and
+    /// `session_id` are parity with the CLI; `chatgpt-account-id` selects the
+    /// right workspace plan for accounts in more than one.
+    fn headers_for(&self, base_url: &str) -> Vec<(String, String)> {
+        if !covers_base_url(base_url) {
+            return Vec::new();
+        }
+        let Some(auth) = std::fs::read_to_string(self.path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<CodexAuthDotJson>(&raw).ok())
+        else {
+            return Vec::new();
+        };
+        let Some(tokens) = auth.tokens else {
+            return Vec::new();
+        };
+        let mut headers = vec![
+            ("originator".to_owned(), "codex_cli_rs".to_owned()),
+            ("session_id".to_owned(), session_id()),
+            ("Accept".to_owned(), "text/event-stream".to_owned()),
+        ];
+        if !tokens.account_id.trim().is_empty() {
+            headers.push(("chatgpt-account-id".to_owned(), tokens.account_id));
+        }
+        headers
     }
 
     fn prepare<'a>(
@@ -797,6 +903,50 @@ mod tests {
         assert!(covers_base_url("https://chatgpt.com/backend-api/codex/"));
         assert!(!covers_base_url("https://api.openai.com/v1"));
         assert!(!covers_base_url("https://chatgpt.com.evil.test/codex"));
+    }
+
+    #[test]
+    fn credential_source_sends_codex_routing_headers() {
+        use supercharge_sampler::dynamic_credentials::DynamicCredentialSource;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let auth = CodexAuthDotJson {
+            auth_mode: Some("chatgpt".into()),
+            openai_api_key: None,
+            tokens: Some(CodexTokens {
+                id_token: String::new(),
+                access_token: "tok".into(),
+                refresh_token: "r".into(),
+                account_id: "acct-42".into(),
+            }),
+            last_refresh: None,
+        };
+        std::fs::write(&path, serde_json::to_string(&auth).unwrap()).unwrap();
+        let src = CodexCredentialSource {
+            path_override: Some(path),
+        };
+
+        let headers = src.headers_for(CHATGPT_CODEX_BASE_URL);
+        let get = |key: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("chatgpt-account-id").as_deref(), Some("acct-42"));
+        assert_eq!(get("originator").as_deref(), Some("codex_cli_rs"));
+        assert_eq!(get("Accept").as_deref(), Some("text/event-stream"));
+        assert!(get("session_id").is_some_and(|id| id.len() == 36));
+        // Stable for the process, not regenerated per request.
+        assert_eq!(
+            get("session_id"),
+            src.headers_for(CHATGPT_CODEX_BASE_URL)
+                .into_iter()
+                .find(|(k, _)| k == "session_id")
+                .map(|(_, v)| v)
+        );
+
+        assert!(src.headers_for("https://api.openai.com/v1").is_empty());
     }
 
     #[test]
