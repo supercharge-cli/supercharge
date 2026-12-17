@@ -602,6 +602,12 @@ fn session_id() -> String {
 /// Codex CLI version sent as `client_version`. The backend gates newer models on it.
 const CLIENT_VERSION: &str = "0.160.0";
 
+/// The plan's model catalog URL. Not OpenAI-shaped: `/models` (no `/v1`) plus
+/// `client_version`; anything else 404s.
+pub fn models_list_url() -> String {
+    format!("{CHATGPT_CODEX_BASE_URL}/models?client_version={CLIENT_VERSION}")
+}
+
 /// Models this plan can use, from `GET /backend-api/codex/models`.
 ///
 /// The response is `{"models":[{slug, display_name, visibility, ...}]}`; entries
@@ -610,9 +616,7 @@ const CLIENT_VERSION: &str = "0.160.0";
 pub fn fetch_models(bearer: &str) -> Result<Vec<crate::agent::provider_setup::ProviderModel>, String> {
     let client = http_client()?;
     let mut request = client
-        .get(format!(
-            "{CHATGPT_CODEX_BASE_URL}/models?client_version={CLIENT_VERSION}"
-        ))
+        .get(models_list_url())
         .bearer_auth(bearer)
         .header("originator", "codex_cli_rs")
         .header("Accept", "application/json");

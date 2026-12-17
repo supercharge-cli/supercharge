@@ -733,6 +733,14 @@ pub fn resolve_provider_models_list_url(base_url: &str, provider_id: Option<&str
     if is_mistral_setup_provider(provider_id) || is_mistral_api_base(base_url) {
         return mistral_model_catalog_url(base_url);
     }
+    // The Codex catalog is not OpenAI-shaped: it lives at `/models` (no `/v1`)
+    // and gates newer models behind `client_version`. The generic `/v1/models`
+    // path 404s here.
+    if crate::agent::codex_oauth::covers_base_url(base_url)
+        || provider_id == Some(crate::agent::codex_oauth::CODEX_PROVIDER_ID)
+    {
+        return crate::agent::codex_oauth::models_list_url();
+    }
     supercharge_sampler::opencode_inference::models_list_url_for(provider_id, base_url)
         .map(str::to_owned)
         .unwrap_or_else(|| provider_models_list_url(base_url))
@@ -2675,6 +2683,19 @@ mod effort_probe_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The Codex catalog is not OpenAI-shaped: `/v1/models` 404s, so the generic
+    /// resolver would leave the picker on the curated fallback list.
+    #[test]
+    fn codex_models_list_url_is_not_openai_shaped() {
+        let url = super::resolve_provider_models_list_url(
+            "https://chatgpt.com/backend-api/codex",
+            Some(crate::agent::codex_oauth::CODEX_PROVIDER_ID),
+        );
+        assert_eq!(url, crate::agent::codex_oauth::models_list_url());
+        assert!(!url.contains("/v1/models"));
+        assert!(url.contains("client_version="));
+    }
+
     use super::*;
     use serde_json::json;
 
