@@ -438,6 +438,7 @@ pub const WEB_SEARCH_DOMAIN_CONFIG_PATHS: &[&str] = &[
     "toolset.web_search.tavily_api_key",
     "toolset.web_search.brave_api_key",
     "toolset.web_search.serper_api_key",
+    "toolset.web_search.keenable_api_key",
     "toolset.web_search.exa_api_key",
     "toolset.web_search.linkup_api_key",
 ];

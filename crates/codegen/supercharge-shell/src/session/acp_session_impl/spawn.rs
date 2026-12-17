@@ -569,6 +569,7 @@ pub(crate) async fn spawn_session_actor(
                 ("tavily", key_of("tavily")),
                 ("brave", key_of("brave")),
                 ("serper", key_of("serper")),
+                ("keenable", key_of("keenable")),
             ])
             .with_supercharge_key(key_of("supercharge"))
             .with_supercharge_account(&sampling_config.base_url, sampling_config.api_key.clone())

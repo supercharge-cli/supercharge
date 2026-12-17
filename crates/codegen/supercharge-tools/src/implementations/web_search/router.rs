@@ -19,6 +19,7 @@ const PAGE_TEXT_CHARS: usize = 8_000;
 
 const EXA_ORIGIN: &str = "https://api.exa.ai";
 const LINKUP_ORIGIN: &str = "https://api.linkup.so";
+const KEENABLE_ORIGIN: &str = "https://api.keenable.ai";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchMode {
@@ -166,11 +167,13 @@ pub struct WebSearchRouter {
     tavily_key: Option<String>,
     brave_key: Option<String>,
     serper_key: Option<String>,
+    keenable_key: Option<String>,
     default_allowed: Option<Vec<String>>,
     default_excluded: Option<Vec<String>>,
     http: reqwest::Client,
     exa_origin: String,
     linkup_origin: String,
+    keenable_origin: String,
     supercharge_base: String,
 }
 
@@ -207,11 +210,13 @@ impl WebSearchRouter {
             tavily_key: config.provider_key("tavily"),
             brave_key: config.provider_key("brave"),
             serper_key: config.provider_key("serper"),
+            keenable_key: config.provider_key("keenable"),
             default_allowed,
             default_excluded,
             http,
             exa_origin: EXA_ORIGIN.to_string(),
             linkup_origin: LINKUP_ORIGIN.to_string(),
+            keenable_origin: KEENABLE_ORIGIN.to_string(),
             supercharge_base: config
                 .supercharge_base_url()
                 .unwrap_or_else(|| super::types::SUPERCHARGE_API_BASE.to_string()),
@@ -243,6 +248,7 @@ impl WebSearchRouter {
             && self.tavily_key.is_none()
             && self.brave_key.is_none()
             && self.serper_key.is_none()
+            && self.keenable_key.is_none()
             && self.exa_key.is_none()
             && self.linkup_key.is_none()
             && self.responses.is_some()
@@ -261,6 +267,8 @@ impl WebSearchRouter {
             "exa"
         } else if self.serper_key.is_some() {
             "serper"
+        } else if self.keenable_key.is_some() {
+            "keenable"
         } else if self.linkup_key.is_some() {
             "linkup"
         } else if self.responses.is_some() {
@@ -268,6 +276,11 @@ impl WebSearchRouter {
         } else {
             "none"
         }
+    }
+
+    pub fn with_keenable_origin(mut self, origin: impl Into<String>) -> Self {
+        self.keenable_origin = origin.into();
+        self
     }
 
     pub fn with_supercharge_base(mut self, base: impl Into<String>) -> Self {
@@ -316,6 +329,7 @@ impl WebSearchRouter {
                         && self.tavily_key.is_none()
                         && self.brave_key.is_none()
                         && self.serper_key.is_none()
+                        && self.keenable_key.is_none()
                         && self.exa_key.is_none()
                         && self.linkup_key.is_none()
                         && self.responses.is_none()
@@ -406,6 +420,16 @@ impl WebSearchRouter {
         if self.serper_key.is_some() {
             tried = true;
             match self.serper_search(query).await {
+                Ok(formatted) => return Ok(Some(formatted)),
+                Err(err) => last = Some(err),
+            }
+        }
+        if self.keenable_key.is_some() {
+            tried = true;
+            match self
+                .keenable_search(query, mode, allowed.clone(), excluded.clone())
+                .await
+            {
                 Ok(formatted) => return Ok(Some(formatted)),
                 Err(err) => last = Some(err),
             }
@@ -508,6 +532,47 @@ impl WebSearchRouter {
             let organic = value["organic"].clone();
             value = json!({"results": organic});
         }
+        Ok(format_results(&value, "snippet", "snippet", "title"))
+    }
+
+    async fn keenable_search(
+        &self,
+        query: &str,
+        mode: SearchMode,
+        allowed: Option<Vec<String>>,
+        excluded: Option<Vec<String>>,
+    ) -> Result<(String, Vec<String>, Option<String>), SearchFailure> {
+        let key = self.keenable_key.as_deref().unwrap_or("");
+        let mut query = query.to_string();
+        if let Some(allowed) = allowed.as_ref().filter(|domains| !domains.is_empty()) {
+            let sites = allowed
+                .iter()
+                .map(|domain| format!("site:{domain}"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            query = format!("{query} ({sites})");
+        }
+        let mut body = json!({
+            "query": query,
+            "max_results": MAX_RESULTS,
+            "mode": if matches!(mode, SearchMode::Lite) { "realtime" } else { "pro" },
+            "snippet_max_length": SNIPPET_CHARS,
+        });
+        insert_domains(&mut body, "exclude_domains", excluded.as_ref());
+        let url = format!(
+            "{}/v1/search",
+            self.keenable_origin.trim_end_matches('/')
+        );
+        let value = self
+            .request_json(
+                "Keenable",
+                reqwest::Method::POST,
+                &url,
+                "X-API-Key",
+                key,
+                Some(&body),
+            )
+            .await?;
         Ok(format_results(&value, "snippet", "snippet", "title"))
     }
 
@@ -1000,6 +1065,43 @@ mod tests {
         assert_eq!(payload["max_results"], 10);
         let auth = req.headers.get("authorization").unwrap().to_str().unwrap();
         assert_eq!(auth, "Bearer sk-sc-secret");
+    }
+
+    #[tokio::test]
+    async fn keenable_search_sends_the_key_header_and_pro_mode() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{
+                    "title": "Keenable Hit",
+                    "url": "https://example.com/keen",
+                    "snippet": "from keenable"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let config = WebSearchConfig::Disabled
+            .with_named_search_keys([("keenable", Some("keen_secret".into()))]);
+        let router = WebSearchRouter::from_config(&config, None)
+            .expect("router")
+            .with_keenable_origin(server.uri());
+        let (body, citations, _) = router
+            .search("vercel price", None, None, SearchMode::Auto, None)
+            .await
+            .expect("search");
+        assert!(body.contains("from keenable"), "{body}");
+        assert_eq!(citations, vec!["https://example.com/keen".to_string()]);
+        let reqs = server.received_requests().await.unwrap();
+        let req = &reqs[0];
+        let payload: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(payload["mode"], json!("pro"));
+        assert_eq!(payload["query"], "vercel price");
+        assert_eq!(
+            req.headers.get("x-api-key").unwrap().to_str().unwrap(),
+            "keen_secret"
+        );
+        assert!(router.backend_name() == "keenable");
     }
 
     #[tokio::test]

@@ -40,7 +40,7 @@ pub enum WebSearchConfig {
         /// Chat base URL for that key, normally `https://api.superchargeai.in/v1`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supercharge_base_url: Option<String>,
-        /// Extra search providers keyed by id: nimble, tavily, brave, serper.
+        /// Extra search providers keyed by id: nimble, tavily, brave, serper, keenable.
         #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
         provider_keys: IndexMap<String, String>,
     },
@@ -144,7 +144,7 @@ impl WebSearchConfig {
                 nonempty(exa_api_key).is_some()
                     || nonempty(linkup_api_key).is_some()
                     || nonempty(supercharge_api_key).is_some()
-                    || ["nimble", "tavily", "brave", "serper"]
+                    || ["nimble", "tavily", "brave", "serper", "keenable"]
                         .iter()
                         .any(|id| provider_keys.get(*id).is_some_and(|key| !key.trim().is_empty()))
             }
@@ -436,6 +436,8 @@ impl WebSearchConfig {
             "exa"
         } else if self.provider_key("serper").is_some() {
             "serper"
+        } else if self.provider_key("keenable").is_some() {
+            "keenable"
         } else if self.linkup_api_key().is_some() {
             "linkup"
         } else {

@@ -233,7 +233,7 @@ Open the extensions modal on the Skills tab to view installed skills.
 
 ### `/search_setup`
 
-Open the **web search** wizard. Providers, in try order: Supercharge, Nimble, Tavily, Brave, Exa, Serper, Linkup. Optionally set a domain allowlist or blocklist (max 5 domains, one list). Saved under `[toolset.web_search]` in `~/.supercharge/config.toml`. Environment keys win: `SUPERCHARGE_SEARCH_API_KEY`, `NIMBLE_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `LINKUP_API_KEY`. A blank Supercharge search key reuses the `/setup` key when chat is `api.superchargeai.in`. Without any search key, `web_search` falls back to the model backend's built-in search. Aliases: `/web-search-setup`, `/searchsetup`.
+Open the **web search** wizard. Providers, in try order: Supercharge, Nimble, Tavily, Brave, Exa, Serper, Keenable, Linkup. Optionally set a domain allowlist or blocklist (max 5 domains, one list). Saved under `[toolset.web_search]` in `~/.supercharge/config.toml`. Environment keys win: `SUPERCHARGE_SEARCH_API_KEY`, `NIMBLE_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY`, `KEENABLE_API_KEY`, `LINKUP_API_KEY`. A blank Supercharge search key reuses the `/setup` key when chat is `api.superchargeai.in`. Without any search key, `web_search` falls back to the model backend's built-in search. Aliases: `/web-search-setup`, `/searchsetup`.
 
 ```
 /search_setup

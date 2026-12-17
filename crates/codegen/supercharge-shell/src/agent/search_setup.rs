@@ -18,6 +18,7 @@ pub struct WebSearchSetup {
     pub tavily_api_key: Option<String>,
     pub brave_api_key: Option<String>,
     pub serper_api_key: Option<String>,
+    pub keenable_api_key: Option<String>,
     pub exa_api_key: Option<String>,
     pub linkup_api_key: Option<String>,
     pub allowed_domains: Option<Vec<String>>,
@@ -84,6 +85,14 @@ pub const SEARCH_PROVIDERS: &[SearchProviderSpec] = &[
         env_key: "SERPER_API_KEY",
     },
     SearchProviderSpec {
+        id: "keenable",
+        name: "Keenable",
+        hint: "api.keenable.ai search for agents",
+        prompt: "Paste the Keenable API key (keen_…)",
+        config_key: "keenable_api_key",
+        env_key: "KEENABLE_API_KEY",
+    },
+    SearchProviderSpec {
         id: "linkup",
         name: "Linkup",
         hint: "fallback search",
@@ -135,6 +144,7 @@ impl WebSearchSetup {
         self.tavily_api_key = normalize_key(self.tavily_api_key);
         self.brave_api_key = normalize_key(self.brave_api_key);
         self.serper_api_key = normalize_key(self.serper_api_key);
+        self.keenable_api_key = normalize_key(self.keenable_api_key);
         self.exa_api_key = normalize_key(self.exa_api_key);
         self.linkup_api_key = normalize_key(self.linkup_api_key);
         self.allowed_domains = normalize_domains(self.allowed_domains);
@@ -148,6 +158,7 @@ impl WebSearchSetup {
             && self.tavily_api_key.is_none()
             && self.brave_api_key.is_none()
             && self.serper_api_key.is_none()
+            && self.keenable_api_key.is_none()
             && self.exa_api_key.is_none()
             && self.linkup_api_key.is_none()
             && self.allowed_domains.is_none()
@@ -161,6 +172,7 @@ impl WebSearchSetup {
             "tavily_api_key" => self.tavily_api_key.as_ref(),
             "brave_api_key" => self.brave_api_key.as_ref(),
             "serper_api_key" => self.serper_api_key.as_ref(),
+            "keenable_api_key" => self.keenable_api_key.as_ref(),
             "exa_api_key" => self.exa_api_key.as_ref(),
             "linkup_api_key" => self.linkup_api_key.as_ref(),
             _ => None,
@@ -174,6 +186,7 @@ impl WebSearchSetup {
             "tavily_api_key" => &mut self.tavily_api_key,
             "brave_api_key" => &mut self.brave_api_key,
             "serper_api_key" => &mut self.serper_api_key,
+            "keenable_api_key" => &mut self.keenable_api_key,
             "exa_api_key" => &mut self.exa_api_key,
             "linkup_api_key" => &mut self.linkup_api_key,
             _ => return,
@@ -378,6 +391,7 @@ pub fn load_existing_web_search_setup() -> WebSearchSetup {
         tavily_api_key: None,
         brave_api_key: None,
         serper_api_key: None,
+        keenable_api_key: None,
         exa_api_key: None,
         linkup_api_key: None,
         allowed_domains: domains("allowed_domains"),
@@ -418,6 +432,7 @@ mod tests {
                 tavily_api_key: None,
                 brave_api_key: None,
                 serper_api_key: None,
+                keenable_api_key: None,
                 exa_api_key: Some("  exa-key  ".into()),
                 linkup_api_key: Some("linkup-key".into()),
                 allowed_domains: Some(vec!["Docs.RS".into(), "docs.rs".into(), "".into()]),
@@ -514,6 +529,7 @@ mod tests {
             tavily_api_key: None,
             brave_api_key: None,
             serper_api_key: None,
+            keenable_api_key: None,
             exa_api_key: Some("k".repeat(MAX_KEY_LEN + 1)),
             ..WebSearchSetup::default()
         };
@@ -533,6 +549,7 @@ mod tests {
                 tavily_api_key: None,
                 brave_api_key: None,
                 serper_api_key: None,
+                keenable_api_key: None,
                 exa_api_key: Some("e".into()),
                 linkup_api_key: Some("l".into()),
                 ..WebSearchSetup::default()
