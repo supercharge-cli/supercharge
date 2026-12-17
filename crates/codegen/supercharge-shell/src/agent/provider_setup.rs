@@ -1588,7 +1588,16 @@ fn redact_secret(text: &str, secret: &str) -> String {
 }
 
 pub fn persist_provider_setup(setup: &ProviderSetup) -> Result<(), ProviderSetupError> {
-    persist_provider_setup_at(&crate::util::config::user_config_path(), setup)
+    persist_provider_setup_at(&crate::util::config::user_config_path(), setup)?;
+    // The on-disk catalog is the previous provider's list. The next launch and
+    // `/model` should fetch again so a model added since the last fetch shows up.
+    let cache = crate::util::supercharge_home::supercharge_home().join("models_cache.json");
+    match std::fs::remove_file(&cache) {
+        Ok(()) => tracing::info!("/setup: removed models_cache.json"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(%error, "/setup: could not remove models_cache.json"),
+    }
+    Ok(())
 }
 
 pub fn persist_provider_setup_at(
@@ -1769,6 +1778,11 @@ fn apply_provider_setup_to_document(
         model.remove("auth_provider");
     }
     fill_supercharge_search_key(document, base_url, api_key);
+    // Earlier `/setup` runs leave their `[model.*]` tables behind. Those rows are
+    // merged into the catalog on top of the new provider's list, so the picker
+    // shows both providers. Keep the model just saved and any table the user
+    // wrote by hand (no `model_provider = "setup"`).
+    drop_other_setup_models(document, model_id);
     // Browser sign-in and a pasted key are different saved entries. Writing one
     // must leave the other's credential table alone, and neither aliases a
     // process-wide MISTRAL_API_KEY.
@@ -1829,6 +1843,28 @@ fn fill_supercharge_search_key(
         return;
     }
     section.insert("supercharge_api_key", toml_edit::value(api_key));
+}
+
+fn drop_other_setup_models(document: &mut toml_edit::DocumentMut, keep: &str) {
+    let Some(models) = document
+        .get_mut("model")
+        .and_then(toml_edit::Item::as_table_mut)
+    else {
+        return;
+    };
+    let stale: Vec<String> = models
+        .iter()
+        .filter(|(id, model)| {
+            *id != keep
+                && model.get("model_provider").and_then(toml_edit::Item::as_str)
+                    == Some(SETUP_PROVIDER_ID)
+        })
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    for id in stale {
+        tracing::info!(model = %id, "/setup: removing model saved for an earlier provider");
+        models.remove(&id);
+    }
 }
 
 fn setup_model_ids(document: &toml_edit::DocumentMut) -> std::collections::HashSet<String> {
@@ -4317,6 +4353,43 @@ mod tests {
             provider_setup_api_key_from_toml(&parsed).as_deref(),
             Some("sk-test")
         );
+    }
+
+    #[test]
+    fn persist_drops_setup_models_from_the_previous_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [model.old-setup]
+            model = "old-setup"
+            model_provider = "setup"
+            base_url = "https://old.example/v1"
+            api_key = "old-key"
+            [model.hand-written]
+            model = "hand-written"
+            base_url = "https://mine.example/v1"
+            api_key = "mine-key"
+            "#,
+        )
+        .unwrap();
+        persist_provider_setup_at(
+            &path,
+            &ProviderSetup {
+                base_url: "https://api.example.com/v1".to_owned(),
+                api_key: "new-key".to_owned(),
+                model_id: "new-model".to_owned(),
+                model_name: "New model".to_owned(),
+                format: SetupWireFormat::Openai,
+                provider_id: "custom".to_owned(),
+            },
+        )
+        .unwrap();
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(!body.contains("old-setup"), "{body}");
+        assert!(body.contains("hand-written"), "{body}");
+        assert!(body.contains("new-model"), "{body}");
     }
 
     #[cfg(unix)]

@@ -2573,7 +2573,20 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
                 return vec![];
             }
             if let Ok(models) = &result {
-                merge_provider_models_into_catalog(app, models);
+                let replace = get_active_agent_mut(app).is_some_and(|agent| {
+                    matches!(
+                        agent.active_modal.as_ref(),
+                        Some(crate::views::modal::ActiveModal::ProviderSetup { state })
+                            if state.kind == crate::views::setup_modal::SetupKind::Chat
+                    )
+                });
+                if replace {
+                    // `/model` and chat `/setup` show this provider's live list.
+                    // Merging would keep models cached from the previous provider.
+                    replace_catalog_with_provider_models(app, models);
+                } else {
+                    merge_provider_models_into_catalog(app, models);
+                }
             }
             if let Some(agent) = get_active_agent_mut(app)
                 && let Some(crate::views::modal::ActiveModal::ProviderSetup { state }) =
@@ -2661,37 +2674,73 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
     }
 }
 
+fn provider_model_info(
+    model: &supercharge_shell::agent::provider_setup::ProviderModel,
+) -> Option<(acp::ModelId, acp::ModelInfo)> {
+    use supercharge_shell::agent::provider_setup::CUSTOM_MODEL_ID;
+    if model.id.is_empty() || model.id == CUSTOM_MODEL_ID {
+        return None;
+    }
+    let id = acp::ModelId::new(std::sync::Arc::from(model.id.as_str()));
+    let name = if model.name.trim().is_empty() {
+        model.id.clone()
+    } else {
+        model.name.clone()
+    };
+    let mut info = acp::ModelInfo::new(id.clone(), name);
+    if model.supports_thinking {
+        let efforts: Vec<serde_json::Value> =
+            supercharge_shell::agent::provider_setup::reasoning_effort_ids_for_model(&model.id)
+                .iter()
+                .map(|id| serde_json::json!({ "value": id, "label": id }))
+                .collect();
+        info = info.meta(
+            serde_json::json!({
+                "supportsReasoningEffort": true,
+                "reasoningEfforts": efforts,
+            })
+            .as_object()
+            .cloned(),
+        );
+    }
+    Some((id, info))
+}
+
+/// Swap the session catalog for the provider's live list. The active model is
+/// kept when the provider did not return it, so the open session still has an entry.
+fn replace_catalog_with_provider_models(
+    app: &mut AppView,
+    models: &[supercharge_shell::agent::provider_setup::ProviderModel],
+) {
+    let mut next = indexmap::IndexMap::new();
+    for model in models {
+        if let Some((id, info)) = provider_model_info(model) {
+            next.insert(id, info);
+        }
+    }
+    let current = get_active_agent_mut(app)
+        .and_then(|agent| agent.session.models.current.clone())
+        .or_else(|| app.models.current.clone());
+    if let Some(current) = current
+        && !next.contains_key(&current)
+        && let Some(info) = app.models.available.get(&current).cloned()
+    {
+        next.insert(current, info);
+    }
+    app.models.available.clone_from(&next);
+    if let Some(agent) = get_active_agent_mut(app) {
+        agent.session.models.available = next;
+    }
+}
+
 fn merge_provider_models_into_catalog(
     app: &mut AppView,
     models: &[supercharge_shell::agent::provider_setup::ProviderModel],
 ) {
-    use supercharge_shell::agent::provider_setup::CUSTOM_MODEL_ID;
     for model in models {
-        if model.id.is_empty() || model.id == CUSTOM_MODEL_ID {
+        let Some((id, info)) = provider_model_info(model) else {
             continue;
-        }
-        let id = acp::ModelId::new(std::sync::Arc::from(model.id.as_str()));
-        let name = if model.name.trim().is_empty() {
-            model.id.clone()
-        } else {
-            model.name.clone()
         };
-        let mut info = acp::ModelInfo::new(id.clone(), name);
-        if model.supports_thinking {
-            let efforts: Vec<serde_json::Value> =
-                supercharge_shell::agent::provider_setup::reasoning_effort_ids_for_model(&model.id)
-                    .iter()
-                    .map(|id| serde_json::json!({ "value": id, "label": id }))
-                    .collect();
-            info = info.meta(
-                serde_json::json!({
-                    "supportsReasoningEffort": true,
-                    "reasoningEfforts": efforts,
-                })
-                .as_object()
-                .cloned(),
-            );
-        }
         app.models.available.insert(id.clone(), info.clone());
         if let Some(agent) = get_active_agent_mut(app) {
             agent.session.models.available.insert(id, info);
