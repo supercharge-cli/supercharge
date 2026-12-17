@@ -2872,6 +2872,8 @@ pub enum TaskResult {
     SessionAgentNameResolved {
         agent_id: AgentId,
         agent_name: Option<String>,
+        /// Plan usage seen alongside the name; `None` when the provider reports none.
+        plan_quota: Option<supercharge_shell::sampling::error::PlanQuota>,
     },
     /// Authentication completed successfully.
     AuthComplete {

@@ -1844,6 +1844,15 @@ pub(super) fn handle_prompt_response(
             });
         }
 
+        // Plan quota is reported in response headers, so it only changes when a
+        // response arrives. Refresh the footer after every completed turn.
+        if let Some(session_id) = agent.session.session_id.clone() {
+            effects.push(Effect::FetchSessionAgentName {
+                agent_id,
+                session_id,
+            });
+        }
+
         note_peek_page_flip(app, agent_id, page_flip_entry);
         return effects;
     }

@@ -3582,17 +3582,17 @@ pub(crate) fn execute(
             tasks
                 .spawn(async move {
                     match fetch_session_info(&session_id, &tx).await {
-                        Ok(info) => {
-                            TaskResult::SessionAgentNameResolved {
-                                agent_id,
-                                agent_name: info.data.agent_name,
-                            }
-                        }
+                        Ok(info) => TaskResult::SessionAgentNameResolved {
+                            agent_id,
+                            agent_name: info.data.agent_name,
+                            plan_quota: info.data.plan_quota,
+                        },
                         Err(e) => {
                             tracing::debug!("session agent name fetch failed: {e}");
                             TaskResult::SessionAgentNameResolved {
                                 agent_id,
                                 agent_name: None,
+                                plan_quota: None,
                             }
                         }
                     }

@@ -1402,9 +1402,13 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
         TaskResult::SessionAgentNameResolved {
             agent_id,
             agent_name,
+            plan_quota,
         } => {
             if let Some(agent) = app.agents.get_mut(&agent_id) {
                 agent.session_agent_name = agent_name.clone();
+                if plan_quota.is_some() {
+                    agent.session.plan_quota = plan_quota;
+                }
                 if let Some(modal) = agent.agents_modal.as_mut() {
                     modal.active_agent = agent_name;
                 }
