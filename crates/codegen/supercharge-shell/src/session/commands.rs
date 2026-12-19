@@ -886,6 +886,12 @@ pub enum SessionCommand {
         context_summary: String,
         respond_to: oneshot::Sender<Result<String, String>>,
     },
+    /// Acknowledge only after insertion in this specific turn.
+    SteerActive {
+        prompt_id: String,
+        text: String,
+        respond_to: oneshot::Sender<()>,
+    },
     /// Inject a user message into the active turn without canceling it.
     /// The text is queued in `pending_interjections` and drained at the next safe point in `process_conversation_turn`.
     /// Fire-and-forget: no response channel needed since the command just pushes to a Mutex.

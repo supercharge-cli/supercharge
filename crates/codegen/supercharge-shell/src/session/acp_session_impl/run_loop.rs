@@ -1220,6 +1220,7 @@ pub(super) async fn run_session(
                             }
                             // Clear, don't flush: converting interjections to prompt turns would restart the model after a stop
                             session.pending_interjections.clear();
+                            session.active_steers.lock().clear();
                             // Do not abort turn summary here.
                             // Summaries spawn only after a successful turn, so a summary call still running describes that prior success.
                             // Cancel targets the current turn; the prior summary line shows until replaced, so it should still finish.
@@ -2149,6 +2150,12 @@ pub(super) async fn run_session(
                                 let result = s.handle_rewrite_memory_note(&raw_text, &context_summary).await;
                                 let _ = respond_to.send(result);
                             });
+                        }
+                        SessionCommand::SteerActive { prompt_id, text, respond_to } => {
+                            let current = session.current_prompt_id.lock().ok().and_then(|g| g.clone());
+                            if current.as_ref() == Some(&prompt_id) {
+                                session.active_steers.lock().push(ActiveSteer { prompt_id, text, respond_to });
+                            }
                         }
                         SessionCommand::Interject { text, id, images } => {
                             // Broadcast to every attached client so every pane viewing this session renders the interjection block

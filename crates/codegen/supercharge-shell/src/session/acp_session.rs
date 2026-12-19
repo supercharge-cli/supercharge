@@ -856,6 +856,7 @@ pub(crate) struct SessionActor {
     /// Pushed by `SessionCommand::Interject` handler, drained at safe points in `process_conversation_turn`.
     /// Internally synchronized.
     pub(crate) pending_interjections: InterjectionBuffer<acp::ImageContent>,
+    pub(crate) active_steers: Mutex<Vec<ActiveSteer>>,
     /// Skill-announcement reminders that arrived while a turn was running.
     /// Flushed at the same safe points as `pending_interjections`, plus on cancel/idle.
     /// The flush also delivers the plan tracker's buffered mid-turn activation reminder (see `activate_plan_mode_mid_turn`).

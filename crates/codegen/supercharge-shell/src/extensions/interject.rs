@@ -52,6 +52,41 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     })))
 }
 
+/// Unlike ordinary interjections, never schedule a fallback prompt.
+pub const ACTIVE_METHOD: &str = "supercharge/session/steer_active";
+
+pub async fn steer_active(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
+    let req: InterjectRequest = parse_params(args)?;
+    if req.text.trim().is_empty() || req.text.len() > 8192 || !req.content.is_empty() {
+        return Err(acp::Error::invalid_params());
+    }
+    let sid: acp::SessionId = req.session_id.into();
+    let session = agent
+        .session_handle_waiting_for_load(&sid)
+        .await
+        .ok_or_else(acp::Error::invalid_params)?;
+    let prompt_id = session
+        .current_prompt_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let Some(prompt_id) = prompt_id else {
+        return super::to_ext_response(Ok(serde_json::json!({"status":"missed"})));
+    };
+    let (respond_to, receipt) = tokio::sync::oneshot::channel();
+    let _ = session.cmd_tx.send(SessionCommand::SteerActive {
+        prompt_id,
+        text: req.text,
+        respond_to,
+    });
+    let status = if receipt.await.is_ok() {
+        "injected"
+    } else {
+        "missed"
+    };
+    super::to_ext_response(Ok(serde_json::json!({"status":status})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

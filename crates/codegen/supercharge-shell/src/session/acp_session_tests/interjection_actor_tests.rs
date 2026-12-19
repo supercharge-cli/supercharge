@@ -540,3 +540,42 @@ async fn fallback_prompt_respects_active_plan_mode() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn active_interjection_receipt_requires_drain_and_never_starts_fallback() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            *actor.current_prompt_id.lock().unwrap() = Some("running".into());
+            actor.active_steers.lock().push(ActiveSteer {
+                prompt_id: "running".into(),
+                text: "use blue".into(),
+                respond_to: tx,
+            });
+            let (old, stale) = tokio::sync::oneshot::channel();
+            actor.active_steers.lock().push(ActiveSteer {
+                prompt_id: "old".into(),
+                text: "stale".into(),
+                respond_to: old,
+            });
+            assert!(rx.try_recv().is_err());
+            assert!(actor.drain_pending_interjections().await);
+            assert!(rx.await.is_ok());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            assert!(stale.await.is_err());
+            let conversation = actor.chat_state_handle.get_conversation().await;
+            let text = conversation.last().expect("redirect").text_content();
+            assert!(text.contains("use blue"));
+            assert!(!text.contains("stale"));
+            actor.active_steers.lock().push(ActiveSteer {
+                prompt_id: "running".into(),
+                text: "too late".into(),
+                respond_to: tx,
+            });
+            assert_eq!(actor.flush_stranded_interjections().await, 0);
+            assert!(rx.await.is_err());
+            assert!(actor.state.lock().await.pending_inputs.is_empty());
+        })
+        .await;
+}

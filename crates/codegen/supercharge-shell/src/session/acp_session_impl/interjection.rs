@@ -24,6 +24,12 @@ pub(crate) fn is_interject_fallback(prompt_id: &str) -> bool {
     prompt_id.starts_with(INTERJECT_FALLBACK_PROMPT_PREFIX)
 }
 
+pub(crate) struct ActiveSteer {
+    pub prompt_id: String,
+    pub text: String,
+    pub respond_to: oneshot::Sender<()>,
+}
+
 impl SessionActor {
     /// An interjection is only merged into a *running* turn (`drain_pending_interjections`).
     /// One that arrives while the session is idle, or lands after the running turn's final drain, would sit in `pending_interjections` forever.
@@ -86,6 +92,7 @@ impl SessionActor {
     /// Convert interjections that missed their turn's final drain into queued prompt turns, front of the queue in original order.
     /// Returns the count.
     pub(super) async fn flush_stranded_interjections(&self) -> usize {
+        self.active_steers.lock().clear();
         let stranded = self.pending_interjections.drain_all();
         let count = stranded.len();
         // Reversed push_fronts keep entry 0 front-most.
@@ -331,12 +338,28 @@ impl SessionActor {
             buffer: self.pending_interjections.clone(),
             entries: self.pending_interjections.drain_all(),
         };
-        if guard.entries.is_empty() {
+        // Keep strict redirects outside RestoreOnCancel. Dropping their
+        // receipts tells the caller that this turn missed the instruction.
+        let current = self.current_prompt_id.lock().ok().and_then(|g| g.clone());
+        let (steers, receipts): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.active_steers.lock())
+            .into_iter()
+            .filter(|entry| current.as_ref() == Some(&entry.prompt_id))
+            .map(|entry| {
+                (
+                    PendingInterjection {
+                        text: entry.text,
+                        attachments: Vec::new(),
+                    },
+                    entry.respond_to,
+                )
+            })
+            .unzip();
+        if guard.entries.is_empty() && steers.is_empty() {
             return false;
         }
 
         let mut prepared = Vec::with_capacity(guard.entries.len());
-        for PendingInterjection { text, attachments } in &guard.entries {
+        for PendingInterjection { text, attachments } in guard.entries.iter().chain(&steers) {
             // The sanitizer rewrites `[Image #N: <path>]` to `[Image #N]` before the text reaches the model
             // It covers legacy-client raw text AND text harvested from queued rows sent as interjections
             // Wrapping and truncation stay in the shared crate (`format_interjection`)
@@ -387,6 +410,9 @@ impl SessionActor {
                 "interjection drain skipped: chat-state actor unavailable"
             );
             return false;
+        }
+        for receipt in receipts {
+            let _ = receipt.send(());
         }
         self.apply_keep_raw_history().await;
         // Persist only after the submit succeeded: on the failure/cancel paths the entries go back

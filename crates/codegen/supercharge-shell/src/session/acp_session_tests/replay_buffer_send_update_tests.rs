@@ -181,6 +181,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         rate_limit_waits: crate::session::acp_session::RateLimitWaitConfig::default(),
         max_turns: None,
         pending_interjections: InterjectionBuffer::new(),
+        active_steers: Default::default(),
         pending_skill_reminders: Mutex::new(Vec::new()),
         idle_flush_timeout: None,
         dream_check_timeout: None,

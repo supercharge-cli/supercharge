@@ -1765,6 +1765,9 @@ impl acp::Agent for MvpAgent {
                     Ok(serde_json::json!({"ok": true})),
                 )
             }
+            crate::extensions::interject::ACTIVE_METHOD => {
+                crate::extensions::interject::steer_active(self, &args).await
+            }
             "x.ai/interject" => crate::extensions::interject::handle(self, &args).await,
             "x.ai/feedback" | "x.ai/feedback/dismiss" | "x.ai/feedback/drafts/list"
             | "x.ai/feedback/drafts/get" | "x.ai/feedback/drafts/delete"
